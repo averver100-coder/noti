@@ -48,7 +48,7 @@ import {
   isNoticeExpired,
   isNoticeScheduledPending,
 } from '../../utils/date';
-import { compareBoardsSmart } from '../../utils/room';
+import { compareBoardsSmart, formatRoomNameDisplay } from '../../utils/room';
 import { classifyBoardConnection } from '../admin/BoardConnectionBadge';
 import { BrandLogo } from '../common/BrandLogo';
 import { Footer } from '../common/Footer';
@@ -76,9 +76,9 @@ const HOMEROOM_TEMPLATES: HomeroomTemplate[] = [
   {
     id: 'hr_morning',
     icon: '🌅',
-    label: '아침조회 전달',
+    label: '아침 조회 공지',
     type: '일반안내',
-    titleSuffix: '아침조회 전달사항',
+    titleSuffix: '아침 조회 공지사항',
     content:
       '1. 등교 후 스마트폰 제출을 완료해 주세요.\n2. 오늘 청소 당번은 하교 전 구역 정리를 철저히 해주세요.\n3. 전달사항: ',
     expiration: '1h',
@@ -86,9 +86,9 @@ const HOMEROOM_TEMPLATES: HomeroomTemplate[] = [
   {
     id: 'hr_evening',
     icon: '🌇',
-    label: '저녁·종례 안내',
+    label: '오후 종례 공지',
     type: '일반안내',
-    titleSuffix: '저녁·종례 안내',
+    titleSuffix: '오후 종례 공지사항',
     content:
       '1. 개인 사물함과 책상 서랍을 깨끗이 정리해 주세요.\n2. 창문 시건 및 냉난방기·조명 소등을 확인해 주세요.\n3. 하교 시 교통안전에 유의하세요.',
     expiration: '1h',
@@ -126,7 +126,7 @@ function formatKoreanMonthDay(date: Date = new Date()): string {
   return `${date.getMonth() + 1}월 ${date.getDate()}일`;
 }
 
-function getDefaultHomeroomTitle(suffix = '아침조회 전달사항'): string {
+function getDefaultHomeroomTitle(suffix = '아침 조회 공지사항'): string {
   return `${formatKoreanMonthDay()} ${suffix}`;
 }
 
@@ -160,7 +160,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
   // 초간편 공지 작성 폼 상태
   const [activeTemplateId, setActiveTemplateId] = useState<string>('hr_morning');
   const [noticeType, setNoticeType] = useState<NoticeType>('일반안내');
-  const [title, setTitle] = useState<string>(() => getDefaultHomeroomTitle('아침조회 전달사항'));
+  const [title, setTitle] = useState<string>(() => getDefaultHomeroomTitle('아침 조회 공지사항'));
   const [content, setContent] = useState<string>('');
   const [expiration, setExpiration] = useState<ExpirationPreset>('1h');
   const [isScheduled, setIsScheduled] = useState<boolean>(false);
@@ -261,7 +261,8 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
   }, [availableRoomCodes, selectedRoomCode]);
 
   const activeBoard = selectedRoomCode ? boardMap.get(selectedRoomCode) || null : null;
-  const activeRoomName = activeBoard?.roomName || selectedRoomCode || '담당 교실 미지정';
+  const activeRoomName =
+    formatRoomNameDisplay(activeBoard?.roomName || selectedRoomCode) || '담당 교실 미지정';
 
   // 우리 반 1:1 전자칠판 연결 상태
   const connectionInfo = useMemo(() => {
@@ -519,9 +520,9 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
         {/* 1. 최상단 내 반 대형 뱃지 + 우리 반 전자칠판 1:1 연결 상태 카드 */}
         <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex items-center gap-2 rounded-xl bg-[#14325C] px-3.5 py-2 text-white shadow-xs">
+            <div className="inline-flex items-center gap-2.5 rounded-xl bg-[#14325C] px-4 py-2 text-white shadow-xs">
               <MapPin className="h-4 w-4 text-amber-300 shrink-0" />
-              <span className="font-display text-base sm:text-lg font-extrabold tracking-tight">
+              <span className="font-display text-base sm:text-lg font-extrabold tracking-[0.02em]">
                 {activeRoomName} 전용 알림판
               </span>
             </div>
@@ -578,14 +579,14 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
               </span>
               {currentUser.assignedRooms.length > 0 ? (
                 availableRoomCodes.map((code) => {
-                  const name = boardMap.get(code)?.roomName || code;
+                  const name = formatRoomNameDisplay(boardMap.get(code)?.roomName || code);
                   const active = code === selectedRoomCode;
                   return (
                     <button
                       key={code}
                       type="button"
                       onClick={() => setSelectedRoomCode(code)}
-                      className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors cursor-pointer ${
+                      className={`rounded-lg border px-3 py-1 text-xs font-bold tracking-[0.02em] transition-colors cursor-pointer ${
                         active
                           ? 'border-[#14325C] bg-[#14325C] text-white'
                           : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -603,7 +604,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
                 >
                   {availableRoomCodes.map((code) => (
                     <option key={code} value={code}>
-                      {boardMap.get(code)?.roomName || code}
+                      {formatRoomNameDisplay(boardMap.get(code)?.roomName || code)}
                     </option>
                   ))}
                 </select>
@@ -783,7 +784,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
             <button
               type="submit"
               disabled={submitting || !selectedRoomCode}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#14325C] py-3.5 text-sm sm:text-base font-bold text-white shadow-sm hover:bg-[#1B4278] disabled:opacity-45 transition-colors cursor-pointer"
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#14325C] px-4 py-3.5 text-sm sm:text-base font-bold tracking-[0.02em] text-white shadow-sm hover:bg-[#1B4278] disabled:opacity-45 transition-colors cursor-pointer"
             >
               {submitting ? (
                 <>
@@ -809,7 +810,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
         <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-3.5">
           <div className="flex items-center justify-between">
             <div>
-              <h2 className="font-display text-base font-bold text-slate-900">
+              <h2 className="font-display text-base font-bold tracking-normal text-slate-900">
                 최근 우리 반 발송 내역
               </h2>
               <p className="text-xs text-slate-500">
