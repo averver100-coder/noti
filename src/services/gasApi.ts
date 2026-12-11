@@ -179,6 +179,24 @@ export async function logoutUser(gasUrl: string, authToken: string): Promise<voi
   }
 }
 
+export async function changePin(
+  gasUrl: string,
+  params: {
+    authToken?: string;
+    identifier?: string;
+    currentPin: string;
+    newPin: string;
+  },
+) {
+  return postJsonGas<{ ok: boolean; version: string }>(gasUrl, {
+    action: 'changePin',
+    ...(params.authToken ? { authToken: params.authToken } : {}),
+    ...(params.identifier ? { identifier: params.identifier.trim() } : {}),
+    currentPin: params.currentPin.trim(),
+    newPin: params.newPin.trim(),
+  });
+}
+
 export async function fetchBoardSync(
   gasUrl: string,
   roomCode: string,

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Bell,
+  ClipboardList,
   Lock,
   RefreshCw,
   Settings,
@@ -27,6 +28,7 @@ import {
   formatClockHMS,
   formatKoreanDateFull,
   formatShortDateTime,
+  isNoticeExpired,
   isSameLocalDay,
 } from '../../utils/date';
 import { isCleanGradeClassCode } from '../../utils/room';
@@ -40,6 +42,7 @@ import {
 import { BrandLogo } from '../common/BrandLogo';
 import { Footer } from '../common/Footer';
 import { PWAInstallButton } from '../common/PWAInstallButton';
+import { AckedNoticesModal } from './AckedNoticesModal';
 import { NoticeOverlay } from './NoticeOverlay';
 import { RoomChangeLockModal } from './RoomChangeLockModal';
 
@@ -110,6 +113,8 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
     registered: Boolean((initialRoomName || '').trim()),
   }));
   const [isRoomChangeModalOpen, setIsRoomChangeModalOpen] = useState(false);
+  const [isAckedListOpen, setIsAckedListOpen] = useState(false);
+  const [replayingNotice, setReplayingNotice] = useState<Notice | null>(null);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [ackedIds, setAckedIds] = useState<string[]>(() => loadLocalAckedIds(roomCode));
   const [connectionState, setConnectionState] = useState<'connected' | 'error' | 'unconfigured'>(
@@ -292,6 +297,23 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
   }, [notices, ackedIds]);
 
   const currentAlertNotice = unackedNotices[0] || null;
+
+  // 확인 완료(닫힘) 처리된 공지 중 아직 만료되지 않은 유효 공지 목록 (다시 보기용)
+  const expiryCheckBucket = Math.floor(now.getTime() / 10000);
+  const validAckedNotices = useMemo(() => {
+    const ackedSet = new Set(ackedIds);
+    const nowMs = expiryCheckBucket * 10000;
+    return notices
+      .filter((n) => n.active && ackedSet.has(n.id) && !isNoticeExpired(n.expiresAt, nowMs))
+      .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+  }, [notices, ackedIds, expiryCheckBucket]);
+
+  // 새 미확인 공지가 도착하면 열려 있던 다시 보기 목록/오버레이를 즉시 닫아 새 공지를 최우선 표시
+  useEffect(() => {
+    if (!currentAlertNotice) return;
+    setIsAckedListOpen(false);
+    setReplayingNotice(null);
+  }, [currentAlertNotice]);
 
   // 대기 화면 하단 티커용: 오늘 발송(또는 예약 도래)된 공지 및 일반안내
   const tickerNotices = useMemo(() => {
@@ -526,6 +548,17 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
 
           {/* 제어 컨트롤 스트립 */}
           <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            {validAckedNotices.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setIsAckedListOpen(true)}
+                className="inline-flex items-center gap-2 rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 py-2.5 text-xs sm:text-sm font-bold text-amber-200 hover:bg-amber-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ClipboardList className="h-4 w-4 text-amber-300" />
+                확인 완료 공지 다시 보기 ({validAckedNotices.length}건)
+              </button>
+            )}
+
             {wakeLock.supported && (
               <button
                 type="button"
@@ -619,7 +652,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
 
       <Footer variant="dark" />
 
-      {/* 미확인 활성 공지 전체 화면 오버레이 */}
+      {/* 미확인 활성 공지 전체 화면 오버레이 (1.5초 길게 눌러 닫기) */}
       {currentAlertNotice && (
         <NoticeOverlay
           notice={currentAlertNotice}
@@ -631,6 +664,36 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
           onAcknowledge={(id) => void handleAcknowledge(id)}
         />
       )}
+
+      {/* 확인 완료 공지 다시 보기 전체 화면 오버레이 (단일 클릭으로 즉시 닫기, ackNotice 미호출) */}
+      {!currentAlertNotice && replayingNotice && (
+        <NoticeOverlay
+          notice={replayingNotice}
+          queueIndex={0}
+          queueTotal={1}
+          roomDisplayName={roomDisplayTitle}
+          isSubmitting={false}
+          soundEnabled={soundEnabled}
+          replayMode
+          onAcknowledge={() => {
+            stopSpeaking();
+            setReplayingNotice(null);
+          }}
+        />
+      )}
+
+      {/* 확인 완료된 유효 공지 목록 모달 */}
+      <AckedNoticesModal
+        isOpen={!currentAlertNotice && isAckedListOpen}
+        notices={validAckedNotices}
+        roomDisplayTitle={roomDisplayTitle}
+        onClose={() => setIsAckedListOpen(false)}
+        onSelectNotice={(notice) => {
+          setIsAckedListOpen(false);
+          setReplayingNotice(notice);
+        }}
+      />
+
       {/* 학생 장난 방지용 고정 교실 변경 잠금 모달 */}
       <RoomChangeLockModal
         isOpen={isRoomChangeModalOpen}

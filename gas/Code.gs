@@ -855,6 +855,76 @@ function doPost(e) {
       });
     }
 
+    // 0-3) 개인 PIN 4자리 변경 (로그인 세션 또는 로그인 전 ID+현재PIN 본인 인증 모두 지원)
+    if (action === 'changePin') {
+      const cleanToken = normalizeText_(payload.authToken);
+      const currentPin = normalizeText_(payload.currentPin);
+      const newPin = normalizeText_(payload.newPin);
+
+      if (!/^\d{4}$/.test(currentPin) || !/^\d{4}$/.test(newPin)) {
+        return jsonOutput_({ ok: false, error: '현재 PIN과 새 PIN을 모두 숫자 4자리로 입력해 주세요.' });
+      }
+      if (currentPin === newPin) {
+        return jsonOutput_({ ok: false, error: '새 PIN 번호는 현재 PIN과 다른 숫자 4자리로 입력해 주세요.' });
+      }
+
+      let targetUser = null;
+      if (cleanToken) {
+        const tokenAuth = verifySession_(ss, cleanToken, ['SUPER', 'ADMIN', 'TEACHER']);
+        if (!tokenAuth.ok) {
+          return jsonOutput_({ ok: false, authRequired: true, error: tokenAuth.error });
+        }
+        if (currentPin !== tokenAuth.user.pin) {
+          return jsonOutput_({ ok: false, error: '현재 PIN 번호가 일치하지 않습니다.' });
+        }
+        targetUser = tokenAuth.user;
+      } else {
+        const identifier = normalizeText_(payload.identifier || payload.userId || payload.name);
+        if (!identifier) {
+          return jsonOutput_({ ok: false, error: '교직원 이름 또는 사용자 ID를 입력해 주세요.' });
+        }
+        const users = readUsers_(ss);
+        for (let i = 0; i < users.length; i++) {
+          const u = users[i];
+          if (!u.active) continue;
+          if ((u.userId === identifier || u.name === identifier) && u.pin === currentPin) {
+            targetUser = u;
+            break;
+          }
+        }
+        if (!targetUser) {
+          return jsonOutput_({
+            ok: false,
+            authFailed: true,
+            error: '이름(ID) 또는 현재 PIN 번호가 올바르지 않거나 비활성화된 계정입니다.'
+          });
+        }
+      }
+
+      const userSheet = ss.getSheetByName(SHEET_USERS);
+      if (!userSheet) {
+        return jsonOutput_({ ok: false, error: '사용자목록 시트를 찾을 수 없습니다.' });
+      }
+
+      userSheet.getRange(targetUser.rowIndex, 4).setNumberFormat('@').setValue(newPin);
+
+      const targetActor = formatActorLabel_(targetUser);
+      writeAuditLog_(
+        ss,
+        targetActor,
+        'PIN변경',
+        targetUser.userId,
+        targetUser.name + (targetUser.department ? ' (' + targetUser.department + ')' : ''),
+        targetUser.assignedRoomsRaw || '-',
+        cleanToken
+          ? '로그인 상태에서 본인 요청으로 개인 PIN 번호가 변경됨'
+          : '로그인 전 화면에서 본인 확인 후 개인 PIN 번호가 변경됨'
+      );
+
+      const version = bumpVersion_();
+      return jsonOutput_({ ok: true, version: version });
+    }
+
     // 이하 모든 관리자/교사 작업은 세션 인증 필수
     const auth = verifySession_(ss, payload.authToken, ['SUPER', 'ADMIN', 'TEACHER']);
     if (!auth.ok) {

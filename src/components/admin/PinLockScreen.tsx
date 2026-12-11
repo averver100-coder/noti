@@ -3,8 +3,13 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Eye,
   EyeOff,
+  HelpCircle,
+  KeyRound,
   Link2,
   Loader2,
   Lock,
@@ -23,6 +28,7 @@ import {
 import { GasApiError, loginUser, logoutUser } from '../../services/gasApi';
 import type { AuthSession } from '../../types';
 import { BrandLogo } from '../common/BrandLogo';
+import { ChangePinModal } from '../common/ChangePinModal';
 import { Footer } from '../common/Footer';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 
@@ -55,6 +61,9 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   const [identifier, setIdentifier] = useState(() => getStoredLastLoginId());
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
+  const [showHelpGuide, setShowHelpGuide] = useState(false);
+  const [isChangePinOpen, setIsChangePinOpen] = useState(false);
+  const [pinChangeNotice, setPinChangeNotice] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -101,6 +110,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
 
     setSubmitting(true);
     setError('');
+    setPinChangeNotice('');
     try {
       const res = await loginUser(currentGasUrl, cleanId, pinToVerify);
       if (res.ok && res.token && res.user) {
@@ -177,7 +187,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
               }`}
             >
               {isHomeroomTrack
-                ? '/my · 담임선생님 전용 (내 반 알림)'
+                ? '/my · 담임 선생님 전용 (우리 반 알림)'
                 : '/admin · 학교 관리자 (교감선생님 · 부장선생님)'}
             </span>
           </div>
@@ -196,9 +206,9 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
               <h1 className="font-display text-lg sm:text-xl font-bold text-white">
                 {isHomeroomTrack ? '담임선생님 로그인' : '교감선생님 · 부장선생님 로그인'}
               </h1>
-              <p className="mt-0.5 text-xs text-slate-400">
+              <p className="mt-0.5 text-xs text-slate-400 break-keep">
                 {isHomeroomTrack
-                  ? '등록된 이름(또는 ID)과 개인 PIN 4자리로 내 반 알림판에 접속하세요.'
+                  ? '등록된 이름(또는 ID)과 개인 PIN 4자리로 우리 반 알림판에 접속하세요.'
                   : '등록된 이름(또는 ID)과 개인 PIN 4자리로 공지 관리 화면에 접속하세요.'}
               </p>
             </div>
@@ -240,6 +250,16 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
                   남은 대기 시간: <strong>{formatRemainingTime(remainingMs)}</strong>
                 </p>
               </div>
+            </div>
+          )}
+
+          {pinChangeNotice && (
+            <div
+              role="status"
+              className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2.5 text-xs font-medium text-emerald-200 break-keep"
+            >
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              <span>{pinChangeNotice}</span>
             </div>
           )}
 
@@ -327,21 +347,88 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
                 </>
               ) : (
                 <>
-                  {isHomeroomTrack ? '로그인하고 내 반 알림판 열기' : '로그인하고 공지 관리 대시보드 열기'}
+                  {isHomeroomTrack ? '로그인하고 우리 반 알림판 열기' : '로그인하고 공지 관리 대시보드 열기'}
                   <ArrowRight className="h-4 w-4" />
                 </>
               )}
             </button>
           </form>
 
+          {/* ID / PIN 분실 시 안내 아코디언 */}
+          <div className="mt-3.5">
+            <button
+              type="button"
+              aria-expanded={showHelpGuide}
+              onClick={() => setShowHelpGuide((prev) => !prev)}
+              className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs font-semibold text-slate-300 hover:border-slate-700 hover:bg-slate-800/70 hover:text-white transition-colors cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <HelpCircle className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                ID 또는 PIN 번호를 잊으셨나요?
+              </span>
+              {showHelpGuide ? (
+                <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+              )}
+            </button>
+
+            {showHelpGuide && (
+              <div className="mt-2 rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 text-xs leading-relaxed text-slate-300 break-keep space-y-2">
+                <p>
+                  <strong className="text-sky-300">사용자 ID 안내:</strong> 등록된{' '}
+                  <strong className="text-white">교직원 성함</strong>(예:{' '}
+                  <code className="font-mono text-amber-300">홍길동</code>) 또는{' '}
+                  <strong className="text-white">담임 코드</strong>(예:{' '}
+                  <code className="font-mono text-amber-300">t_301</code>)를 그대로 입력하시면 됩니다.
+                </p>
+                <p>
+                  <strong className="text-sky-300">PIN 초기화 안내:</strong> 개인 PIN 4자리를 분실하신 경우{' '}
+                  <strong className="text-white">교육정보부(시스템 관리자)</strong>에 초기화를 요청해 주세요. (초기화 후 로그인하여 직접 원하는 번호로 변경할 수 있습니다.)
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* 로그인 전 개인 PIN 번호 직접 변경하기 텍스트 버튼 */}
+          <div className="mt-2.5 flex justify-center">
+            <button
+              type="button"
+              disabled={isLockedOut}
+              onClick={() => {
+                setPinChangeNotice('');
+                setIsChangePinOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-amber-300 hover:bg-slate-800/70 hover:text-amber-200 disabled:opacity-45 transition-colors cursor-pointer"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              개인 PIN 번호 변경하기
+            </button>
+          </div>
+
           {/* 로그인 버튼 하단: PWA 앱 설치 (PC/모바일) */}
-          <div className="mt-4 border-t border-slate-800 pt-4">
+          <div className="mt-3 border-t border-slate-800 pt-4">
             <PWAInstallButton variant="dark" fullWidth />
           </div>
         </div>
       </div>
 
       <Footer variant="dark" onOpenSuperLogin={onOpenSuperLogin} />
+
+      <ChangePinModal
+        isOpen={isChangePinOpen}
+        defaultIdentifier={identifier}
+        onClose={() => setIsChangePinOpen(false)}
+        onSuccess={(changedId) => {
+          setIsChangePinOpen(false);
+          if (changedId) {
+            setIdentifier(changedId);
+          }
+          setPin('');
+          setError('');
+          setPinChangeNotice('개인 PIN 번호가 성공적으로 변경되었습니다. 새 PIN 4자리로 로그인해 주세요.');
+        }}
+      />
     </div>
   );
 };

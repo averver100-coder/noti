@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Eye,
   PackageSearch,
+  RotateCcw,
   Siren,
   Volume2,
   X,
@@ -25,8 +26,11 @@ interface NoticeOverlayProps {
   soundEnabled: boolean;
   onAcknowledge: (noticeId: string) => void;
   previewMode?: boolean;
+  replayMode?: boolean;
   liveClockText?: string;
 }
+
+const ACK_HOLD_DURATION_MS = 1500;
 
 function getNoticeIcon(type: NoticeType) {
   switch (type) {
@@ -50,11 +54,20 @@ export const NoticeOverlay: React.FC<NoticeOverlayProps> = ({
   soundEnabled,
   onAcknowledge,
   previewMode = false,
+  replayMode = false,
   liveClockText,
 }) => {
   const theme = NOTICE_TYPE_THEMES[notice.type] || NOTICE_TYPE_THEMES.일반안내;
   const Icon = getNoticeIcon(notice.type);
   const isUrgent = notice.type === '긴급공지';
+  const requiresHold = !previewMode && !replayMode;
+
+  // 실수 터치 방지를 위한 1.5초 길게 누르기 상태
+  const [holdProgress, setHoldProgress] = useState<number>(0);
+  const [isHolding, setIsHolding] = useState<boolean>(false);
+  const holdStartRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const completedRef = useRef<boolean>(false);
 
   // 상세 내용 150자 이상일 경우 한 화면 수용을 위한 자동 폰트 크기 한 단계 축소
   const isLongContent = notice.content.trim().length >= 150;
@@ -62,8 +75,39 @@ export const NoticeOverlay: React.FC<NoticeOverlayProps> = ({
     ? 'text-xl md:text-3xl'
     : 'text-2xl md:text-4xl';
 
+  const cancelHold = useCallback(() => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    holdStartRef.current = null;
+    setIsHolding(false);
+    if (!completedRef.current) {
+      setHoldProgress(0);
+    }
+  }, []);
+
+  // 대기열의 다음 공지로 넘어가거나 언마운트될 때 누르기 상태 초기화
   useEffect(() => {
-    if (!previewMode) return;
+    completedRef.current = false;
+    setHoldProgress(0);
+    setIsHolding(false);
+    holdStartRef.current = null;
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [notice.id]);
+
+  // 미리보기 / 다시 보기 모드에서는 ESC 키로 즉시 닫기 지원
+  useEffect(() => {
+    if (!previewMode && !replayMode) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onAcknowledge(notice.id);
@@ -71,7 +115,35 @@ export const NoticeOverlay: React.FC<NoticeOverlayProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [previewMode, notice.id, onAcknowledge]);
+  }, [previewMode, replayMode, notice.id, onAcknowledge]);
+
+  const startHold = useCallback(() => {
+    if (!requiresHold || isSubmitting || completedRef.current) return;
+    cancelHold();
+    setIsHolding(true);
+    holdStartRef.current = performance.now();
+
+    const step = (now: number) => {
+      if (holdStartRef.current === null) return;
+      const elapsed = now - holdStartRef.current;
+      const ratio = Math.min(1, elapsed / ACK_HOLD_DURATION_MS);
+      setHoldProgress(ratio);
+
+      if (ratio >= 1) {
+        completedRef.current = true;
+        setIsHolding(false);
+        holdStartRef.current = null;
+        rafRef.current = null;
+        onAcknowledge(notice.id);
+        return;
+      }
+      rafRef.current = window.requestAnimationFrame(step);
+    };
+
+    rafRef.current = window.requestAnimationFrame(step);
+  }, [requiresHold, isSubmitting, cancelHold, onAcknowledge, notice.id]);
+
+  const remainingSeconds = Math.max(0, ((1 - holdProgress) * ACK_HOLD_DURATION_MS) / 1000);
 
   return (
     <div
@@ -142,6 +214,12 @@ export const NoticeOverlay: React.FC<NoticeOverlayProps> = ({
               전체화면 미리보기
             </span>
           )}
+          {replayMode && !previewMode && (
+            <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/20 px-3.5 py-2 text-xs sm:text-sm font-bold text-amber-200 whitespace-nowrap">
+              <RotateCcw className="h-4 w-4" />
+              확인 완료 공지 다시 보기
+            </span>
+          )}
           {liveClockText && (
             <div className="rounded-xl border border-white/15 bg-black/35 px-4 py-2 font-mono-tabular text-lg font-bold text-sky-300 whitespace-nowrap">
               {liveClockText}
@@ -157,12 +235,12 @@ export const NoticeOverlay: React.FC<NoticeOverlayProps> = ({
               음성 안내 듣기
             </button>
           )}
-          {queueTotal > 1 && !previewMode && (
+          {queueTotal > 1 && !previewMode && !replayMode && (
             <div className="rounded-xl border border-white/15 bg-black/30 px-4 py-2.5 text-sm font-semibold text-slate-200 font-mono-tabular whitespace-nowrap shrink-0">
               미확인 {queueIndex + 1} / {queueTotal}
             </div>
           )}
-          {previewMode && (
+          {(previewMode || replayMode) && (
             <button
               type="button"
               onClick={() => onAcknowledge(notice.id)}
@@ -201,25 +279,88 @@ export const NoticeOverlay: React.FC<NoticeOverlayProps> = ({
 
       {/* 하단 대형 확인 완료 버튼 */}
       <div className="mx-auto flex w-full max-w-7xl flex-col sm:flex-row items-center justify-between gap-4 border-t border-white/15 pt-5">
-        <p className="text-sm sm:text-base text-slate-400 font-mono-tabular">
-          {previewMode ? '실제 전자칠판 100% 뷰포트 미리보기 상태입니다.' : `공지 ID: ${notice.id}`}
-          {!previewMode &&
-            (notice.expiresAt ? ` · 만료 ${formatShortDateTime(notice.expiresAt)}` : ' · 수동 종료 시까지')}
+        <p className="text-sm sm:text-base text-slate-400 font-mono-tabular break-keep">
+          {previewMode
+            ? '실제 전자칠판 100% 뷰포트 미리보기 상태입니다.'
+            : replayMode
+              ? `확인 완료 공지 다시 보기 · ID: ${notice.id}${
+                  notice.expiresAt ? ` · 만료 ${formatShortDateTime(notice.expiresAt)}` : ' · 수동 종료 시까지'
+                }`
+              : `공지 ID: ${notice.id}${
+                  notice.expiresAt ? ` · 만료 ${formatShortDateTime(notice.expiresAt)}` : ' · 수동 종료 시까지'
+                }`}
         </p>
 
-        <button
-          type="button"
-          disabled={isSubmitting}
-          onClick={() => onAcknowledge(notice.id)}
-          className={`inline-flex w-full sm:w-auto items-center justify-center gap-3 rounded-2xl ${theme.accentBg} ${theme.accentHover} py-5 px-12 text-2xl font-bold text-white shadow-xl transition-transform active:scale-[0.99] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer`}
-        >
-          <CheckCircle2 className="h-7 w-7" />
-          {isSubmitting
-            ? '확인 처리 중...'
-            : previewMode
-              ? '확인 완료 (미리보기 닫기)'
-              : '확인 완료 (닫기)'}
-        </button>
+        {requiresHold ? (
+          <div className="flex w-full sm:w-auto flex-col items-center sm:items-end gap-2">
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                e.preventDefault();
+                startHold();
+              }}
+              onPointerUp={cancelHold}
+              onPointerLeave={cancelHold}
+              onPointerCancel={cancelHold}
+              onBlur={cancelHold}
+              onKeyDown={(e) => {
+                if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+                  e.preventDefault();
+                  startHold();
+                }
+              }}
+              onKeyUp={(e) => {
+                if (e.key === ' ' || e.key === 'Enter') {
+                  e.preventDefault();
+                  cancelHold();
+                }
+              }}
+              onContextMenu={(e) => e.preventDefault()}
+              aria-label="확인 완료 닫기 (1.5초간 길게 누르기)"
+              className={`relative overflow-hidden inline-flex w-full sm:w-auto min-w-[290px] items-center justify-center gap-3 rounded-2xl ${theme.accentBg} ${theme.accentHover} py-5 px-10 text-2xl font-bold text-white shadow-xl transition-transform active:scale-[0.99] disabled:opacity-60 whitespace-nowrap shrink-0 select-none touch-none cursor-pointer`}
+            >
+              {/* 1.5초 길게 누르기 진행 채움 바 */}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 left-0 bg-white/30"
+                style={{ width: `${Math.round(holdProgress * 100)}%` }}
+              />
+              <span className="relative z-10 inline-flex items-center justify-center gap-3">
+                <CheckCircle2 className="h-7 w-7 shrink-0" />
+                {isSubmitting
+                  ? '확인 처리 중...'
+                  : isHolding
+                    ? `계속 누르면 닫힙니다... (${remainingSeconds.toFixed(1)}초)`
+                    : '확인 완료 (닫기)'}
+              </span>
+            </button>
+            <span className="text-xs font-medium text-slate-300/90 break-keep">
+              {isHolding
+                ? '1.5초가 채워지면 자동으로 닫힙니다.'
+                : '실수 터치 방지를 위해 1.5초간 길게 눌러주세요.'}
+            </span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={() => onAcknowledge(notice.id)}
+            className={`inline-flex w-full sm:w-auto items-center justify-center gap-3 rounded-2xl ${theme.accentBg} ${theme.accentHover} py-5 px-12 text-2xl font-bold text-white shadow-xl transition-transform active:scale-[0.99] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer`}
+          >
+            {replayMode ? (
+              <RotateCcw className="h-7 w-7 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-7 w-7 shrink-0" />
+            )}
+            {isSubmitting
+              ? '확인 처리 중...'
+              : previewMode
+                ? '확인 완료 (미리보기 닫기)'
+                : '다시 보기 닫기'}
+          </button>
+        )}
       </div>
     </div>
   );

@@ -5,6 +5,7 @@ import {
   Bell,
   GraduationCap,
   History,
+  KeyRound,
   Link2,
   LogOut,
   Monitor,
@@ -49,6 +50,7 @@ import type {
 import { formatClockHMS } from '../../utils/date';
 import { NoticeOverlay } from '../classroom/NoticeOverlay';
 import { BrandLogo } from '../common/BrandLogo';
+import { ChangePinModal } from '../common/ChangePinModal';
 import { Footer } from '../common/Footer';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { AuditLogTab } from './AuditLogTab';
@@ -120,6 +122,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [fullscreenPreviewRoom, setFullscreenPreviewRoom] = useState<string | null>(null);
   const [previewClock, setPreviewClock] = useState(() => formatClockHMS(new Date()));
   const [showScrollTop, setShowScrollTop] = useState(false);
+  const [isChangePinOpen, setIsChangePinOpen] = useState(false);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -671,6 +674,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </button>
 
             <PWAInstallButton variant="light" />
+
+            <button
+              type="button"
+              onClick={() => setIsChangePinOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-[#14325C] whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <KeyRound className="h-3.5 w-3.5 text-amber-500" />
+              PIN 변경
+            </button>
+
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              로그아웃
+            </button>
           </div>
         </header>
 
@@ -846,6 +867,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           onAcknowledge={() => setFullscreenPreviewRoom(null)}
         />
       )}
+
+      {/* 개인 PIN 4자리 변경 모달 */}
+      <ChangePinModal
+        isOpen={isChangePinOpen}
+        authToken={authToken}
+        userName={currentUser.name}
+        onClose={() => setIsChangePinOpen(false)}
+        onAuthError={handleAuthError}
+        onSuccess={() => {
+          setIsChangePinOpen(false);
+          showToast('success', '개인 PIN 번호가 성공적으로 변경되었습니다.');
+        }}
+      />
     </div>
   );
 };

@@ -5,8 +5,10 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock,
+  Eye,
   EyeOff,
   FileEdit,
+  KeyRound,
   Loader2,
   LogOut,
   MapPin,
@@ -51,8 +53,10 @@ import {
 import { compareBoardsSmart, formatRoomNameDisplay } from '../../utils/room';
 import { classifyBoardConnection } from '../admin/BoardConnectionBadge';
 import { BrandLogo } from '../common/BrandLogo';
+import { ChangePinModal } from '../common/ChangePinModal';
 import { Footer } from '../common/Footer';
 import { PWAInstallButton } from '../common/PWAInstallButton';
+import { HomeroomPreviewModal } from './HomeroomPreviewModal';
 
 interface HomeroomDashboardProps {
   session: AuthSession;
@@ -169,6 +173,8 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
   );
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [busyNoticeId, setBusyNoticeId] = useState<string | null>(null);
+  const [isPreviewOpen, setIsPreviewOpen] = useState<boolean>(false);
+  const [isChangePinOpen, setIsChangePinOpen] = useState<boolean>(false);
 
   const composerRef = useRef<HTMLDivElement | null>(null);
   const contentInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -242,7 +248,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
     return map;
   }, [boards]);
 
-  // 사용 가능한 내 반 목록 (담당호실 우선, SUPER/ADMIN이 담당호실 없이 들어온 경우 전체 정렬 목록에서 선택)
+  // 사용 가능한 우리 반 목록 (담당호실 우선, SUPER/ADMIN이 담당호실 없이 들어온 경우 전체 정렬 목록에서 선택)
   const availableRoomCodes = useMemo(() => {
     if (currentUser.assignedRooms.length > 0) {
       return currentUser.assignedRooms;
@@ -281,7 +287,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
     };
   }, [activeBoard, nowMs, selectedRoomCode]);
 
-  // 우리 반에 발송된 최근 공지 목록 (전체 공지 ALL 제외, 내 반 전용 공지 중심)
+  // 우리 반에 발송된 최근 공지 목록 (전체 공지 ALL 제외, 우리 반 전용 공지 중심)
   const homeroomNotices = useMemo(() => {
     if (!selectedRoomCode) return [];
     return notices
@@ -335,8 +341,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
     showToast('success', '이전 공지 내용을 입력창에 불러왔습니다. 수정 후 발송해 주세요.');
   };
 
-  const handleSendNotice = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeSendNotice = async () => {
     if (!selectedRoomCode) {
       showToast('error', '발송할 담당 교실이 지정되지 않았습니다. 관리자에게 담당호실 등록을 요청해 주세요.');
       return;
@@ -345,7 +350,9 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
     const cleanContent = content.trim();
     if (!cleanContent) {
       showToast('error', '전달할 내용을 입력해 주세요.');
-      contentInputRef.current?.focus();
+      window.setTimeout(() => {
+        contentInputRef.current?.focus();
+      }, 60);
       return;
     }
 
@@ -399,6 +406,11 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSendNotice = (e: React.FormEvent) => {
+    e.preventDefault();
+    void executeSendNotice();
   };
 
   const handleTakeDownNotice = async (notice: Notice) => {
@@ -469,6 +481,14 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
             )}
             <button
               type="button"
+              onClick={() => setIsChangePinOpen(true)}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-[#14325C] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <KeyRound className="h-3.5 w-3.5 text-amber-500" />
+              PIN 변경
+            </button>
+            <button
+              type="button"
               onClick={onLogout}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer whitespace-nowrap"
             >
@@ -517,7 +537,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
           </div>
         )}
 
-        {/* 1. 최상단 내 반 대형 뱃지 + 우리 반 전자칠판 1:1 연결 상태 카드 */}
+        {/* 1. 최상단 우리 반 대형 뱃지 + 우리 반 전자칠판 1:1 연결 상태 카드 */}
         <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="inline-flex items-center gap-2.5 rounded-xl bg-[#14325C] px-4 py-2 text-white shadow-xs">
@@ -620,7 +640,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
           )}
         </section>
 
-        {/* 2. 초간편 내 반 알림 작성 카드 */}
+        {/* 2. 초간편 우리 반 알림 작성 카드 */}
         <section
           ref={composerRef}
           className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-4"
@@ -780,6 +800,18 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
               </div>
             )}
 
+            {/* 전자칠판 미리보기 텍스트 버튼 */}
+            <div className="flex justify-end pt-0.5">
+              <button
+                type="button"
+                onClick={() => setIsPreviewOpen(true)}
+                className="text-xs font-semibold text-slate-600 hover:text-[#14325C] flex items-center gap-1.5 py-1.5 px-2.5 rounded-lg hover:bg-slate-100 transition cursor-pointer"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>전자칠판 미리보기</span>
+              </button>
+            </div>
+
             {/* 메인 발송 버튼 */}
             <button
               type="submit"
@@ -806,7 +838,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
           </form>
         </section>
 
-        {/* 3. 내 반 최근 발송 내역 & 재사용 */}
+        {/* 3. 우리 반 최근 발송 내역 & 재사용 */}
         <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-3.5">
           <div className="flex items-center justify-between">
             <div>
@@ -935,6 +967,38 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
       </main>
 
       <Footer variant="light" />
+
+      <HomeroomPreviewModal
+        isOpen={isPreviewOpen}
+        roomDisplayName={activeRoomName}
+        noticeType={noticeType}
+        title={title.trim() || fallbackTitle}
+        content={content}
+        scheduledAtIso={
+          isScheduled && !Number.isNaN(new Date(scheduledLocal).getTime())
+            ? new Date(scheduledLocal).toISOString()
+            : undefined
+        }
+        submitting={submitting}
+        canSubmit={Boolean(selectedRoomCode)}
+        onClose={() => setIsPreviewOpen(false)}
+        onConfirmSend={() => {
+          setIsPreviewOpen(false);
+          void executeSendNotice();
+        }}
+      />
+
+      <ChangePinModal
+        isOpen={isChangePinOpen}
+        authToken={authToken}
+        userName={`${currentUser.name} 선생님`}
+        onClose={() => setIsChangePinOpen(false)}
+        onAuthError={handleAuthError}
+        onSuccess={() => {
+          setIsChangePinOpen(false);
+          showToast('success', '개인 PIN 번호가 성공적으로 변경되었습니다.');
+        }}
+      />
     </div>
   );
 };
