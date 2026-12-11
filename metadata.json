@@ -1,0 +1,6 @@
+{
+  "name": "알림On - 교실 전자칠판 실시간 공지 시스템",
+  "description": "학교 교실 안드로이드 전자칠판 및 태블릿용 실시간 공지, 분실물, 대여·반납 알림 PWA 웹 애플리케이션",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

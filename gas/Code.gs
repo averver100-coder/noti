@@ -1,0 +1,1412 @@
+/**
+ * 알림On (noti.srider.kr) - Google Apps Script 백엔드 (Code.gs)
+ *
+ * Google Sheets 5개 시트(칠판목록, 공지목록, 확인로그, 감사로그, 사용자목록)를 데이터베이스로 사용하여
+ * 교실 전자칠판 실시간 공지 수신, RBAC 기반 교직원 인증, 감사로그 및 관리자 기능을 제공합니다.
+ */
+
+const SHEET_BOARDS = '칠판목록';
+const SHEET_NOTICES = '공지목록';
+const SHEET_LOGS = '확인로그';
+const SHEET_AUDIT = '감사로그';
+const SHEET_USERS = '사용자목록';
+const PROP_VERSION = 'DATA_VERSION';
+const SESSION_PREFIX = 'SES_';
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12시간
+
+// 온라인 판정 기준 시간 (밀리초): 90초 이내 접속 시 온라인
+const ONLINE_THRESHOLD_MS = 90 * 1000;
+
+/**
+ * 초기 시트 생성 및 서식 초기화
+ * Apps Script 에디터에서 최초 1회 직접 실행하거나, 자동 호출됩니다.
+ */
+function setupSheets() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  const configs = [
+    {
+      name: SHEET_BOARDS,
+      headers: ['호실코드', '교실명', '고정IP', '마지막접속', '상태', '화면상태'],
+      textColumns: [1, 2, 3, 4, 5, 6],
+      widths: [110, 180, 150, 210, 100, 110]
+    },
+    {
+      name: SHEET_NOTICES,
+      headers: ['공지ID', '유형', '대상', '제목', '내용', '등록일시', '만료일시', '활성여부', '최종수정일시', '작성자ID', '작성자', '예약발송일시'],
+      textColumns: [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12],
+      widths: [190, 110, 160, 240, 360, 200, 200, 90, 200, 130, 180, 200]
+    },
+    {
+      name: SHEET_LOGS,
+      headers: ['일시', '호실코드', '공지ID', '확인여부'],
+      textColumns: [1, 2, 3, 4],
+      widths: [210, 110, 190, 110]
+    },
+    {
+      name: SHEET_AUDIT,
+      headers: ['로그일시', '작업자', '액션유형', '대상공지ID', '공지제목', '대상호실', '상세내용'],
+      textColumns: [1, 2, 3, 4, 5, 6, 7],
+      widths: [200, 160, 120, 190, 240, 160, 340]
+    },
+    {
+      name: SHEET_USERS,
+      headers: ['사용자ID', '이름', '소속/직책', 'PIN번호', '권한등급', '담당호실', '활성여부'],
+      textColumns: [1, 2, 3, 4, 5, 6],
+      widths: [130, 130, 170, 100, 110, 220, 90]
+    }
+  ];
+
+  configs.forEach(function (cfg) {
+    let sheet = ss.getSheetByName(cfg.name);
+    if (!sheet) {
+      sheet = ss.insertSheet(cfg.name);
+    }
+
+    // 1행 헤더가 비어있거나 누락된 열이 있는 경우 채워넣기
+    const firstRow = sheet.getRange(1, 1, 1, cfg.headers.length).getValues()[0];
+    const hasAnyHeader = firstRow.some(function (cell) { return String(cell).trim() !== ''; });
+    if (!hasAnyHeader) {
+      sheet.getRange(1, 1, 1, cfg.headers.length).setValues([cfg.headers]);
+    } else {
+      for (let h = 0; h < cfg.headers.length; h++) {
+        if (String(firstRow[h] || '').trim() === '') {
+          sheet.getRange(1, h + 1).setValue(cfg.headers[h]);
+        }
+      }
+    }
+
+    // 헤더 스타일 적용
+    const headerRange = sheet.getRange(1, 1, 1, cfg.headers.length);
+    headerRange
+      .setBackground('#0F172A')
+      .setFontColor('#FFFFFF')
+      .setFontWeight('bold')
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+    sheet.setRowHeight(1, 34);
+    sheet.setFrozenRows(1);
+
+    // '3-1' 같은 호실코드나 '0123' 같은 PIN이 날짜/숫자로 변환되지 않도록 텍스트 서식('@') 고정
+    const maxRows = Math.max(sheet.getMaxRows(), 500);
+    cfg.textColumns.forEach(function (colIdx) {
+      sheet.getRange(1, colIdx, maxRows, 1).setNumberFormat('@');
+    });
+
+    cfg.widths.forEach(function (w, idx) {
+      sheet.setColumnWidth(idx + 1, w);
+    });
+  });
+
+  // 사용자목록 시트가 비어있으면 샘플 최고관리자 계정 1개 자동 생성
+  const userSheet = ss.getSheetByName(SHEET_USERS);
+  if (userSheet && userSheet.getLastRow() < 2) {
+    userSheet.getRange(2, 1, 1, 6).setNumberFormat('@');
+    userSheet.getRange(2, 1, 1, 7).setValues([[
+      'admin',
+      '최고관리자',
+      '정보부',
+      '2026',
+      'SUPER',
+      'ALL',
+      true
+    ]]);
+  }
+
+  // 기본 시트(Sheet1 등)가 비어있고 위 5개 시트가 존재하면 정리
+  const defaultSheet = ss.getSheetByName('시트1') || ss.getSheetByName('Sheet1');
+  if (defaultSheet && ss.getSheets().length > 5 && defaultSheet.getLastRow() === 0) {
+    ss.deleteSheet(defaultSheet);
+  }
+
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty(PROP_VERSION)) {
+    props.setProperty(PROP_VERSION, String(Date.now()));
+  }
+
+  return { ok: true, message: '시트 초기화가 완료되었습니다.' };
+}
+
+/**
+ * 버전 타임스탬프 갱신
+ */
+function bumpVersion_() {
+  const version = String(Date.now());
+  PropertiesService.getScriptProperties().setProperty(PROP_VERSION, version);
+  return version;
+}
+
+function getVersion_() {
+  const props = PropertiesService.getScriptProperties();
+  let version = props.getProperty(PROP_VERSION);
+  if (!version) {
+    version = String(Date.now());
+    props.setProperty(PROP_VERSION, version);
+  }
+  return version;
+}
+
+function jsonOutput_(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function ensureSheetsReady_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (
+    !ss.getSheetByName(SHEET_BOARDS) ||
+    !ss.getSheetByName(SHEET_NOTICES) ||
+    !ss.getSheetByName(SHEET_LOGS) ||
+    !ss.getSheetByName(SHEET_AUDIT) ||
+    !ss.getSheetByName(SHEET_USERS)
+  ) {
+    setupSheets();
+  } else {
+    // 기존 칠판목록 시트에 누락된 6열(화면상태) 헤더 보완
+    const boardsSheet = ss.getSheetByName(SHEET_BOARDS);
+    if (boardsSheet) {
+      const col6 = String(boardsSheet.getRange(1, 6).getValue() || '').trim();
+      if (!col6) {
+        boardsSheet.getRange(1, 6)
+          .setValue('화면상태')
+          .setBackground('#0F172A')
+          .setFontColor('#FFFFFF')
+          .setFontWeight('bold')
+          .setHorizontalAlignment('center')
+          .setVerticalAlignment('middle');
+        boardsSheet.getRange(1, 6, Math.max(boardsSheet.getMaxRows(), 500), 1).setNumberFormat('@');
+        boardsSheet.setColumnWidth(6, 110);
+      }
+    }
+    // 기존 공지목록 시트에 누락된 열(10~12열: 작성자ID, 작성자, 예약발송일시) 헤더 보완
+    const noticesSheet = ss.getSheetByName(SHEET_NOTICES);
+    if (noticesSheet) {
+      const col10 = String(noticesSheet.getRange(1, 10).getValue() || '').trim();
+      const col11 = String(noticesSheet.getRange(1, 11).getValue() || '').trim();
+      const col12 = String(noticesSheet.getRange(1, 12).getValue() || '').trim();
+      if (!col10 || !col11 || !col12) {
+        noticesSheet.getRange(1, 10, 1, 3)
+          .setValues([['작성자ID', '작성자', '예약발송일시']])
+          .setBackground('#0F172A')
+          .setFontColor('#FFFFFF')
+          .setFontWeight('bold')
+          .setHorizontalAlignment('center')
+          .setVerticalAlignment('middle');
+        noticesSheet.getRange(1, 10, Math.max(noticesSheet.getMaxRows(), 500), 3).setNumberFormat('@');
+        noticesSheet.setColumnWidth(12, 200);
+      }
+    }
+  }
+  return ss;
+}
+
+function toBool_(val) {
+  if (typeof val === 'boolean') return val;
+  const s = String(val).trim().toUpperCase();
+  return s === 'TRUE' || s === '1' || s === 'Y' || s === '활성';
+}
+
+function normalizeText_(val) {
+  if (val === null || val === undefined) return '';
+  if (val instanceof Date) return val.toISOString();
+  return String(val).trim();
+}
+
+function normalizeRole_(val) {
+  const r = normalizeText_(val).toUpperCase();
+  if (r === 'SUPER' || r === 'ADMIN' || r === 'TEACHER') return r;
+  return 'TEACHER';
+}
+
+function parseRoomList_(val) {
+  const raw = normalizeText_(val);
+  if (!raw || raw.toUpperCase() === 'ALL') return [];
+  return raw.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+}
+
+function formatActorLabel_(user) {
+  if (!user) return '관리자';
+  return user.department ? (user.name + ' (' + user.department + ')') : user.name;
+}
+
+function readUsers_(ss) {
+  const sheet = ss.getSheetByName(SHEET_USERS);
+  if (!sheet) return [];
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+
+  const values = sheet.getRange(2, 1, lastRow - 1, 7).getValues();
+  const users = [];
+  for (let i = 0; i < values.length; i++) {
+    const userId = normalizeText_(values[i][0]);
+    const name = normalizeText_(values[i][1]);
+    if (!userId && !name) continue;
+    const rawAssigned = normalizeText_(values[i][5]);
+    users.push({
+      rowIndex: i + 2,
+      userId: userId || name,
+      name: name || userId,
+      department: normalizeText_(values[i][2]),
+      pin: normalizeText_(values[i][3]),
+      role: normalizeRole_(values[i][4]),
+      assignedRoomsRaw: rawAssigned,
+      assignedRooms: parseRoomList_(rawAssigned),
+      active: values[i][6] === '' ? true : toBool_(values[i][6])
+    });
+  }
+  return users;
+}
+
+function sanitizeUser_(u) {
+  return {
+    userId: u.userId,
+    name: u.name,
+    department: u.department,
+    role: u.role,
+    assignedRooms: u.assignedRooms,
+    assignedRoomsRaw: u.assignedRoomsRaw,
+    active: u.active
+  };
+}
+
+function createSession_(user) {
+  const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  const props = PropertiesService.getScriptProperties();
+  const nowMs = Date.now();
+
+  // 만료된 세션 정리 (최대 부담 방지를 위해 가볍게 순회)
+  const allProps = props.getProperties();
+  const toDelete = [];
+  Object.keys(allProps).forEach(function (k) {
+    if (k.indexOf(SESSION_PREFIX) === 0) {
+      try {
+        const parsed = JSON.parse(allProps[k]);
+        if (!parsed || !parsed.expiresAt || parsed.expiresAt < nowMs) {
+          toDelete.push(k);
+        }
+      } catch (err) {
+        toDelete.push(k);
+      }
+    }
+  });
+  toDelete.forEach(function (k) {
+    props.deleteProperty(k);
+  });
+
+  props.setProperty(SESSION_PREFIX + token, JSON.stringify({
+    userId: user.userId,
+    expiresAt: nowMs + SESSION_TTL_MS
+  }));
+  return token;
+}
+
+function verifySession_(ss, token, allowedRoles) {
+  const cleanToken = normalizeText_(token);
+  if (!cleanToken) {
+    return { ok: false, error: '인증 세션이 만료되었거나 로그인이 필요합니다.' };
+  }
+
+  const props = PropertiesService.getScriptProperties();
+  const raw = props.getProperty(SESSION_PREFIX + cleanToken);
+  if (!raw) {
+    return { ok: false, error: '유효하지 않거나 만료된 로그인 세션입니다. 다시 로그인해 주세요.' };
+  }
+
+  let sessionData;
+  try {
+    sessionData = JSON.parse(raw);
+  } catch (err) {
+    return { ok: false, error: '세션 정보를 확인할 수 없습니다. 다시 로그인해 주세요.' };
+  }
+
+  if (!sessionData || !sessionData.expiresAt || sessionData.expiresAt < Date.now()) {
+    props.deleteProperty(SESSION_PREFIX + cleanToken);
+    return { ok: false, error: '로그인 세션이 만료되었습니다. 다시 로그인해 주세요.' };
+  }
+
+  const users = readUsers_(ss);
+  let matchedUser = null;
+  for (let i = 0; i < users.length; i++) {
+    if (users[i].userId === sessionData.userId) {
+      matchedUser = users[i];
+      break;
+    }
+  }
+
+  if (!matchedUser || !matchedUser.active) {
+    return { ok: false, error: '계정이 비활성화되었거나 존재하지 않습니다.' };
+  }
+
+  if (Array.isArray(allowedRoles) && allowedRoles.indexOf(matchedUser.role) === -1) {
+    return { ok: false, error: '현재 권한(' + matchedUser.role + ')으로는 이 작업을 수행할 수 없습니다.' };
+  }
+
+  return { ok: true, user: matchedUser };
+}
+
+function readBoards_(ss, nowMs) {
+  const sheet = ss.getSheetByName(SHEET_BOARDS);
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+
+  const colCount = Math.max(sheet.getLastColumn(), 6);
+  const values = sheet.getRange(2, 1, lastRow - 1, colCount).getValues();
+  const boards = [];
+  for (let i = 0; i < values.length; i++) {
+    const roomCode = normalizeText_(values[i][0]);
+    if (!roomCode) continue;
+    const roomName = normalizeText_(values[i][1]) || roomCode;
+    const ip = normalizeText_(values[i][2]);
+    const lastSeen = normalizeText_(values[i][3]);
+    const rawScreenState = normalizeText_(values[i][5]).toLowerCase();
+    const screenState =
+      rawScreenState === 'hidden'
+        ? 'hidden'
+        : rawScreenState === 'visible'
+          ? 'visible'
+          : (lastSeen ? 'visible' : '');
+    let status = '오프라인';
+    if (lastSeen) {
+      const parsed = Date.parse(lastSeen);
+      if (!isNaN(parsed) && (nowMs - parsed) <= ONLINE_THRESHOLD_MS) {
+        status = '온라인';
+      }
+    }
+    boards.push({
+      rowIndex: i + 2,
+      roomCode: roomCode,
+      roomName: roomName,
+      ip: ip,
+      lastSeen: lastSeen,
+      status: status,
+      screenState: screenState
+    });
+  }
+  return boards;
+}
+
+function readNotices_(ss) {
+  const sheet = ss.getSheetByName(SHEET_NOTICES);
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+
+  const colCount = Math.max(sheet.getLastColumn(), 12);
+  const values = sheet.getRange(2, 1, lastRow - 1, colCount).getValues();
+  const notices = [];
+  for (let i = 0; i < values.length; i++) {
+    const id = normalizeText_(values[i][0]);
+    if (!id) continue;
+    notices.push({
+      rowIndex: i + 2,
+      id: id,
+      type: normalizeText_(values[i][1]) || '일반안내',
+      target: normalizeText_(values[i][2]) || 'ALL',
+      title: normalizeText_(values[i][3]),
+      content: String(values[i][4] === null || values[i][4] === undefined ? '' : values[i][4]),
+      createdAt: normalizeText_(values[i][5]),
+      expiresAt: normalizeText_(values[i][6]),
+      active: toBool_(values[i][7]),
+      updatedAt: normalizeText_(values[i][8]),
+      authorId: normalizeText_(values[i][9]),
+      authorName: normalizeText_(values[i][10]),
+      scheduledAt: normalizeText_(values[i][11])
+    });
+  }
+  // 최신 등록순 정렬
+  notices.sort(function (a, b) {
+    return (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
+  });
+  return notices;
+}
+
+function formatKstDateTime_(isoOrDate) {
+  if (!isoOrDate) return '';
+  const d = (isoOrDate instanceof Date) ? isoOrDate : new Date(isoOrDate);
+  if (isNaN(d.getTime())) return String(isoOrDate);
+  return Utilities.formatDate(d, 'Asia/Seoul', 'yyyy-MM-dd HH:mm');
+}
+
+function computeBoardSyncVersion_(baseVersion, activeNotices) {
+  const signature = activeNotices.map(function (n) {
+    return [n.id, n.updatedAt || '', n.scheduledAt || '', n.expiresAt || ''].join('|');
+  }).join(';');
+  const digestBytes = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, signature, Utilities.Charset.UTF_8);
+  let hex = '';
+  for (let i = 0; i < digestBytes.length; i++) {
+    const v = (digestBytes[i] < 0) ? digestBytes[i] + 256 : digestBytes[i];
+    const h = v.toString(16);
+    hex += (h.length === 1 ? '0' + h : h);
+  }
+  return baseVersion + '-' + hex.slice(0, 12);
+}
+
+function readLogs_(ss) {
+  const sheet = ss.getSheetByName(SHEET_LOGS);
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+
+  const values = sheet.getRange(2, 1, lastRow - 1, 4).getValues();
+  const logs = [];
+  for (let i = 0; i < values.length; i++) {
+    const roomCode = normalizeText_(values[i][1]);
+    const noticeId = normalizeText_(values[i][2]);
+    if (!roomCode || !noticeId) continue;
+    logs.push({
+      ackedAt: normalizeText_(values[i][0]),
+      roomCode: roomCode,
+      noticeId: noticeId,
+      status: normalizeText_(values[i][3]) || '확인완료'
+    });
+  }
+  return logs;
+}
+
+/**
+ * 관리자 활동 감사로그 기록 헬퍼
+ */
+function writeAuditLog_(ss, actor, actionType, noticeId, noticeTitle, targetRooms, details) {
+  const sheet = ss.getSheetByName(SHEET_AUDIT);
+  if (!sheet) return;
+  const nextRow = sheet.getLastRow() + 1;
+  const nowIso = new Date().toISOString();
+  sheet.getRange(nextRow, 1, 1, 7)
+    .setNumberFormat('@')
+    .setValues([[
+      nowIso,
+      normalizeText_(actor) || '관리자',
+      normalizeText_(actionType) || '기타',
+      normalizeText_(noticeId) || '-',
+      normalizeText_(noticeTitle) || '-',
+      normalizeText_(targetRooms) || '-',
+      String(details || '')
+    ]]);
+}
+
+function readAuditLogs_(ss, limit) {
+  const sheet = ss.getSheetByName(SHEET_AUDIT);
+  if (!sheet) return [];
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+
+  const values = sheet.getRange(2, 1, lastRow - 1, 7).getValues();
+  const auditLogs = [];
+  for (let i = 0; i < values.length; i++) {
+    const loggedAt = normalizeText_(values[i][0]);
+    if (!loggedAt) continue;
+    auditLogs.push({
+      loggedAt: loggedAt,
+      actor: normalizeText_(values[i][1]) || '관리자',
+      actionType: normalizeText_(values[i][2]) || '기타',
+      noticeId: normalizeText_(values[i][3]) || '-',
+      noticeTitle: normalizeText_(values[i][4]) || '-',
+      targetRooms: normalizeText_(values[i][5]) || '-',
+      details: String(values[i][6] === null || values[i][6] === undefined ? '' : values[i][6])
+    });
+  }
+  auditLogs.sort(function (a, b) {
+    return (Date.parse(b.loggedAt) || 0) - (Date.parse(a.loggedAt) || 0);
+  });
+  const maxCount = limit || 100;
+  return auditLogs.slice(0, maxCount);
+}
+
+/**
+ * GET 요청 처리:
+ * - action=ping: 연동 테스트
+ * - action=adminSync: 로그인된 관리자/교사 데이터 조회
+ * - action=getAuditLogs: 감사로그 조회 (SUPER)
+ * - action=getUsers: 교직원 목록 조회 (SUPER)
+ * - room=3-1 (기본/action=boardSync): 전자칠판 하트비트 갱신 + 해당 교실 활성 공지 반환
+ */
+function doGet(e) {
+  try {
+    const params = (e && e.parameter) ? e.parameter : {};
+    const action = normalizeText_(params.action);
+    const room = normalizeText_(params.room);
+    const authToken = normalizeText_(params.authToken);
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nowMs = now.getTime();
+    const ss = ensureSheetsReady_();
+
+    if (action === 'ping') {
+      return jsonOutput_({
+        ok: true,
+        serverTime: nowIso,
+        version: getVersion_(),
+        sheetReady: true,
+        spreadsheetName: ss.getName()
+      });
+    }
+
+    if (action === 'publicRooms') {
+      const rooms = readBoards_(ss, nowMs).map(function (b) {
+        return {
+          roomCode: b.roomCode,
+          roomName: b.roomName
+        };
+      });
+      return jsonOutput_({
+        ok: true,
+        serverTime: nowIso,
+        version: getVersion_(),
+        rooms: rooms
+      });
+    }
+
+    if (action === 'adminSync') {
+      const auth = verifySession_(ss, authToken, ['SUPER', 'ADMIN', 'TEACHER']);
+      if (!auth.ok) {
+        return jsonOutput_({ ok: false, authRequired: true, error: auth.error });
+      }
+      const user = auth.user;
+
+      const boards = readBoards_(ss, nowMs).map(function (b) {
+        return {
+          roomCode: b.roomCode,
+          roomName: b.roomName,
+          ip: user.role === 'SUPER' ? b.ip : '',
+          lastSeen: b.lastSeen,
+          status: b.status,
+          screenState: b.screenState
+        };
+      });
+
+      const allNotices = readNotices_(ss);
+      const filteredNotices = allNotices.filter(function (n) {
+        if (user.role !== 'TEACHER') return true;
+        if (n.authorId && n.authorId === user.userId) return true;
+        if (n.target === 'ALL') return true;
+        const targets = parseRoomList_(n.target);
+        return targets.some(function (t) {
+          return user.assignedRooms.indexOf(t) !== -1;
+        });
+      }).map(function (n) {
+        return {
+          id: n.id,
+          type: n.type,
+          target: n.target,
+          title: n.title,
+          content: n.content,
+          createdAt: n.createdAt,
+          expiresAt: n.expiresAt,
+          active: n.active,
+          updatedAt: n.updatedAt,
+          authorId: n.authorId,
+          authorName: n.authorName,
+          scheduledAt: n.scheduledAt || ''
+        };
+      });
+
+      const ackLogs = readLogs_(ss);
+      const auditLogs = user.role === 'SUPER' ? readAuditLogs_(ss, 100) : [];
+      const usersList = user.role === 'SUPER' ? readUsers_(ss).map(sanitizeUser_) : [];
+
+      return jsonOutput_({
+        ok: true,
+        serverTime: nowIso,
+        version: getVersion_(),
+        currentUser: sanitizeUser_(user),
+        boards: boards,
+        notices: filteredNotices,
+        ackLogs: ackLogs,
+        auditLogs: auditLogs,
+        users: usersList
+      });
+    }
+
+    if (action === 'getAuditLogs') {
+      const auth = verifySession_(ss, authToken, ['SUPER']);
+      if (!auth.ok) {
+        return jsonOutput_({ ok: false, authRequired: true, error: auth.error });
+      }
+      const limit = Number(params.limit) || 100;
+      return jsonOutput_({
+        ok: true,
+        serverTime: nowIso,
+        version: getVersion_(),
+        auditLogs: readAuditLogs_(ss, limit)
+      });
+    }
+
+    if (action === 'getUsers') {
+      const auth = verifySession_(ss, authToken, ['SUPER']);
+      if (!auth.ok) {
+        return jsonOutput_({ ok: false, authRequired: true, error: auth.error });
+      }
+      return jsonOutput_({
+        ok: true,
+        serverTime: nowIso,
+        version: getVersion_(),
+        users: readUsers_(ss).map(sanitizeUser_)
+      });
+    }
+
+    // 전자칠판 모드 (room 파라미터 기반)
+    if (!room) {
+      return jsonOutput_({
+        ok: false,
+        error: 'room 또는 action 파라미터가 필요합니다.'
+      });
+    }
+
+    // 1) 칠판목록에서 하트비트(마지막접속, 상태='온라인', 화면상태) 갱신
+    const rawStateParam = normalizeText_(params.state).toLowerCase();
+    const incomingScreenState = rawStateParam === 'hidden' ? 'hidden' : 'visible';
+
+    let roomInfo = {
+      roomCode: room,
+      roomName: room,
+      ip: '',
+      registered: false
+    };
+
+    const lock = LockService.getScriptLock();
+    const locked = lock.tryLock(4000);
+    try {
+      const boardsSheet = ss.getSheetByName(SHEET_BOARDS);
+      const boards = readBoards_(ss, nowMs);
+      for (let i = 0; i < boards.length; i++) {
+        if (boards[i].roomCode === room) {
+          roomInfo = {
+            roomCode: boards[i].roomCode,
+            roomName: boards[i].roomName,
+            ip: '',
+            registered: true
+          };
+          boardsSheet.getRange(boards[i].rowIndex, 4, 1, 3)
+            .setNumberFormat('@')
+            .setValues([[nowIso, '온라인', incomingScreenState]]);
+          break;
+        }
+      }
+    } finally {
+      if (locked) {
+        lock.releaseLock();
+      }
+    }
+
+    // 2) 활성, 예약발송 시각 도래, 미만료, 대상 일치 공지 필터링
+    const allNotices = readNotices_(ss);
+    const activeNotices = allNotices.filter(function (n) {
+      if (!n.active) return false;
+      if (n.scheduledAt) {
+        const schedMs = Date.parse(n.scheduledAt);
+        if (!isNaN(schedMs) && nowMs < schedMs) return false;
+      }
+      if (n.expiresAt) {
+        const expMs = Date.parse(n.expiresAt);
+        if (!isNaN(expMs) && nowMs >= expMs) return false;
+      }
+      if (n.target === 'ALL') return true;
+      const targets = n.target.split(',').map(function (t) { return t.trim(); });
+      return targets.indexOf(room) !== -1;
+    }).map(function (n) {
+      return {
+        id: n.id,
+        type: n.type,
+        target: n.target,
+        title: n.title,
+        content: n.content,
+        createdAt: n.createdAt,
+        expiresAt: n.expiresAt,
+        active: n.active,
+        updatedAt: n.updatedAt,
+        authorId: n.authorId,
+        authorName: n.authorName,
+        scheduledAt: n.scheduledAt || ''
+      };
+    });
+
+    // 3) 해당 교실의 기존 확인 완료 공지 ID 목록 조회
+    const logs = readLogs_(ss);
+    const ackedMap = {};
+    for (let j = 0; j < logs.length; j++) {
+      if (logs[j].roomCode === room && logs[j].status === '확인완료') {
+        ackedMap[logs[j].noticeId] = true;
+      }
+    }
+
+    // 예약 공지 도래 및 만료 시에도 버전이 즉시 갱신되도록 유효 공지 목록 해시를 버전에 반영
+    const effectiveVersion = computeBoardSyncVersion_(getVersion_(), activeNotices);
+
+    return jsonOutput_({
+      ok: true,
+      serverTime: nowIso,
+      version: effectiveVersion,
+      roomInfo: roomInfo,
+      notices: activeNotices,
+      ackedNoticeIds: Object.keys(ackedMap)
+    });
+  } catch (err) {
+    return jsonOutput_({
+      ok: false,
+      error: err && err.message ? err.message : String(err)
+    });
+  }
+}
+
+/**
+ * POST 요청 처리 (CORS 회피를 위해 text/plain;charset=utf-8 JSON 페이로드 파싱)
+ */
+function doPost(e) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+
+  try {
+    if (!e || !e.postData || !e.postData.contents) {
+      return jsonOutput_({ ok: false, error: '요청 본문이 비어 있습니다.' });
+    }
+
+    const payload = JSON.parse(e.postData.contents);
+    const action = normalizeText_(payload.action);
+    const ss = ensureSheetsReady_();
+    const now = new Date();
+    const nowIso = now.toISOString();
+
+    // 0) 교직원 로그인 인증
+    if (action === 'login') {
+      const identifier = normalizeText_(payload.identifier || payload.userId || payload.name);
+      const pin = normalizeText_(payload.pin);
+
+      if (!identifier || !pin) {
+        return jsonOutput_({ ok: false, error: '이름(또는 ID)과 PIN 4자리를 모두 입력해 주세요.' });
+      }
+
+      const users = readUsers_(ss);
+      let found = null;
+      for (let i = 0; i < users.length; i++) {
+        const u = users[i];
+        if (!u.active) continue;
+        if ((u.userId === identifier || u.name === identifier) && u.pin === pin) {
+          found = u;
+          break;
+        }
+      }
+
+      if (!found) {
+        return jsonOutput_({
+          ok: false,
+          authFailed: true,
+          error: '이름(ID) 또는 PIN 번호가 올바르지 않거나 비활성화된 계정입니다.'
+        });
+      }
+
+      const token = createSession_(found);
+      return jsonOutput_({
+        ok: true,
+        token: token,
+        user: sanitizeUser_(found)
+      });
+    }
+
+    // 0-1) 로그아웃 (세션 폐기)
+    if (action === 'logout') {
+      const cleanToken = normalizeText_(payload.authToken);
+      if (cleanToken) {
+        PropertiesService.getScriptProperties().deleteProperty(SESSION_PREFIX + cleanToken);
+      }
+      return jsonOutput_({ ok: true });
+    }
+
+    // 0-2) 전자칠판 확인 완료 로그 기록 (교실 단말기용 공개 엔드포인트)
+    if (action === 'ackNotice') {
+      const roomCode = normalizeText_(payload.roomCode);
+      const noticeId = normalizeText_(payload.noticeId);
+
+      if (!roomCode || !noticeId) {
+        return jsonOutput_({ ok: false, error: 'roomCode와 noticeId가 필요합니다.' });
+      }
+
+      const logSheet = ss.getSheetByName(SHEET_LOGS);
+      const existingLogs = readLogs_(ss);
+      const alreadyLogged = existingLogs.some(function (l) {
+        return l.roomCode === roomCode && l.noticeId === noticeId && l.status === '확인완료';
+      });
+
+      if (!alreadyLogged) {
+        const nextRow = logSheet.getLastRow() + 1;
+        logSheet.getRange(nextRow, 1, 1, 4)
+          .setNumberFormat('@')
+          .setValues([[nowIso, roomCode, noticeId, '확인완료']]);
+      }
+
+      // 하트비트도 함께 최신화 (확인 버튼 클릭 시 화면은 켜짐 상태)
+      const boardsSheet = ss.getSheetByName(SHEET_BOARDS);
+      const boards = readBoards_(ss, now.getTime());
+      for (let i = 0; i < boards.length; i++) {
+        if (boards[i].roomCode === roomCode) {
+          boardsSheet.getRange(boards[i].rowIndex, 4, 1, 3)
+            .setNumberFormat('@')
+            .setValues([[nowIso, '온라인', 'visible']]);
+          break;
+        }
+      }
+
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        roomCode: roomCode,
+        noticeId: noticeId,
+        ackedAt: nowIso,
+        alreadyLogged: alreadyLogged,
+        version: version
+      });
+    }
+
+    // 이하 모든 관리자/교사 작업은 세션 인증 필수
+    const auth = verifySession_(ss, payload.authToken, ['SUPER', 'ADMIN', 'TEACHER']);
+    if (!auth.ok) {
+      return jsonOutput_({ ok: false, authRequired: true, error: auth.error });
+    }
+    const currentUser = auth.user;
+    const actor = formatActorLabel_(currentUser);
+
+    // 1) 새 공지 등록 (즉시 발송 및 예약 발송 지원)
+    if (action === 'createNotice') {
+      const type = normalizeText_(payload.type) || '일반안내';
+      const target = normalizeText_(payload.target) || 'ALL';
+      const title = normalizeText_(payload.title);
+      const content = String(payload.content || '').trim();
+      const expiresAt = normalizeText_(payload.expiresAt);
+      const scheduledAtRaw = normalizeText_(payload.scheduledAt);
+
+      if (!title || !content) {
+        return jsonOutput_({ ok: false, error: '제목과 내용을 모두 입력해 주세요.' });
+      }
+
+      let scheduledAt = '';
+      if (scheduledAtRaw) {
+        const schedMs = Date.parse(scheduledAtRaw);
+        if (isNaN(schedMs)) {
+          return jsonOutput_({ ok: false, error: '올바른 예약 발송 일시 형식이 아닙니다.' });
+        }
+        // 네트워크 지연을 고려하여 60초 이상 과거 시각만 차단
+        if (schedMs < now.getTime() - 60 * 1000) {
+          return jsonOutput_({ ok: false, error: '과거 시각으로는 예약 발송을 등록할 수 없습니다.' });
+        }
+        scheduledAt = new Date(schedMs).toISOString();
+        if (expiresAt) {
+          const expMs = Date.parse(expiresAt);
+          if (!isNaN(expMs) && expMs <= schedMs) {
+            return jsonOutput_({ ok: false, error: '만료 시각은 예약 발송 시각 이후로 지정해 주세요.' });
+          }
+        }
+      }
+
+      // TEACHER 권한 제약 검사
+      if (currentUser.role === 'TEACHER') {
+        if (type === '긴급공지') {
+          return jsonOutput_({ ok: false, error: '담임/일반교사 권한으로는 긴급공지를 발송할 수 없습니다.' });
+        }
+        if (target.toUpperCase() === 'ALL') {
+          return jsonOutput_({ ok: false, error: '담임/일반교사 권한으로는 전체 교실 일괄 발송이 불가합니다.' });
+        }
+        const targetRooms = parseRoomList_(target);
+        if (targetRooms.length === 0 || currentUser.assignedRooms.length === 0) {
+          return jsonOutput_({ ok: false, error: '지정된 담당호실이 없어 공지를 발송할 수 없습니다.' });
+        }
+        const unauthorizedRoom = targetRooms.some(function (roomCode) {
+          return currentUser.assignedRooms.indexOf(roomCode) === -1;
+        });
+        if (unauthorizedRoom) {
+          return jsonOutput_({
+            ok: false,
+            error: '담당호실(' + currentUser.assignedRooms.join(', ') + ')로만 공지를 발송할 수 있습니다.'
+          });
+        }
+      }
+
+      const id = 'N-' + Utilities.formatDate(now, 'Asia/Seoul', 'yyyyMMdd-HHmmss') + '-' + Math.floor(100 + Math.random() * 900);
+      const sheet = ss.getSheetByName(SHEET_NOTICES);
+      const nextRow = sheet.getLastRow() + 1;
+
+      sheet.getRange(nextRow, 1, 1, 7).setNumberFormat('@');
+      sheet.getRange(nextRow, 9, 1, 4).setNumberFormat('@');
+      sheet.getRange(nextRow, 1, 1, 12).setValues([[
+        id, type, target, title, content, nowIso, expiresAt, true, nowIso, currentUser.userId, actor, scheduledAt
+      ]]);
+
+      const isScheduledNotice = Boolean(scheduledAt && Date.parse(scheduledAt) > now.getTime());
+      const expDesc = expiresAt ? formatKstDateTime_(expiresAt) : '수동 종료 시까지';
+      writeAuditLog_(
+        ss,
+        actor,
+        isScheduledNotice ? '예약등록' : '공지발송',
+        id,
+        title,
+        target,
+        isScheduledNotice
+          ? ('예약 발송 예정: ' + formatKstDateTime_(scheduledAt) + ' · 유형: ' + type + ' · 만료: ' + expDesc)
+          : ('유형: ' + type + ' · 만료: ' + expDesc)
+      );
+
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        version: version,
+        notice: {
+          id: id,
+          type: type,
+          target: target,
+          title: title,
+          content: content,
+          createdAt: nowIso,
+          expiresAt: expiresAt,
+          active: true,
+          updatedAt: nowIso,
+          authorId: currentUser.userId,
+          authorName: actor,
+          scheduledAt: scheduledAt
+        }
+      });
+    }
+
+    // 2) 공지 상태 전환 / 재발송 / 삭제
+    if (action === 'toggleNotice' || action === 'resendNotice' || action === 'deleteNotice') {
+      const noticeId = normalizeText_(payload.noticeId);
+      const mode =
+        action === 'resendNotice'
+          ? 'resend'
+          : action === 'deleteNotice'
+            ? 'delete'
+            : (normalizeText_(payload.mode) || 'toggle');
+      const sheet = ss.getSheetByName(SHEET_NOTICES);
+      const notices = readNotices_(ss);
+
+      let targetNotice = null;
+      for (let i = 0; i < notices.length; i++) {
+        if (notices[i].id === noticeId) {
+          targetNotice = notices[i];
+          break;
+        }
+      }
+
+      if (!targetNotice) {
+        return jsonOutput_({ ok: false, error: '해당 공지ID를 찾을 수 없습니다: ' + noticeId });
+      }
+
+      // TEACHER 권한은 본인이 작성한 공지만 제어 가능
+      if (currentUser.role === 'TEACHER') {
+        if (!targetNotice.authorId || targetNotice.authorId !== currentUser.userId) {
+          return jsonOutput_({
+            ok: false,
+            error: '본인이 작성한 공지만 조기 종료, 재발송 또는 삭제할 수 있습니다.'
+          });
+        }
+      }
+
+      if (mode === 'delete') {
+        sheet.deleteRow(targetNotice.rowIndex);
+        const logSheet = ss.getSheetByName(SHEET_LOGS);
+        const logLastRow = logSheet.getLastRow();
+        if (logLastRow >= 2) {
+          const logVals = logSheet.getRange(2, 3, logLastRow - 1, 1).getValues();
+          for (let r = logVals.length - 1; r >= 0; r--) {
+            if (normalizeText_(logVals[r][0]) === noticeId) {
+              logSheet.deleteRow(r + 2);
+            }
+          }
+        }
+        writeAuditLog_(
+          ss,
+          actor,
+          '공지삭제',
+          noticeId,
+          targetNotice.title,
+          targetNotice.target,
+          '유형: ' + targetNotice.type + ' 공지 영구 삭제'
+        );
+        const version = bumpVersion_();
+        return jsonOutput_({ ok: true, mode: 'delete', noticeId: noticeId, version: version });
+      }
+
+      if (mode === 'resend') {
+        if (currentUser.role === 'TEACHER') {
+          if (targetNotice.type === '긴급공지' || targetNotice.target.toUpperCase() === 'ALL') {
+            return jsonOutput_({ ok: false, error: '현재 권한으로 재발송할 수 없는 공지입니다.' });
+          }
+          const resendTargets = parseRoomList_(targetNotice.target);
+          if (resendTargets.some(function (rc) { return currentUser.assignedRooms.indexOf(rc) === -1; })) {
+            return jsonOutput_({ ok: false, error: '담당호실 범위를 벗어난 공지는 재발송할 수 없습니다.' });
+          }
+        }
+
+        const newId = 'N-' + Utilities.formatDate(now, 'Asia/Seoul', 'yyyyMMdd-HHmmss') + '-' + Math.floor(100 + Math.random() * 900);
+        let newExpiresAt = targetNotice.expiresAt;
+        if (newExpiresAt) {
+          const expMs = Date.parse(newExpiresAt);
+          if (!isNaN(expMs) && expMs <= now.getTime()) {
+            newExpiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+          }
+        }
+        sheet.getRange(targetNotice.rowIndex, 1).setNumberFormat('@').setValue(newId);
+        sheet.getRange(targetNotice.rowIndex, 6, 1, 2).setNumberFormat('@').setValues([[nowIso, newExpiresAt]]);
+        sheet.getRange(targetNotice.rowIndex, 8).setValue(true);
+        sheet.getRange(targetNotice.rowIndex, 9).setNumberFormat('@').setValue(nowIso);
+        sheet.getRange(targetNotice.rowIndex, 12).setNumberFormat('@').setValue('');
+
+        writeAuditLog_(
+          ss,
+          actor,
+          '공지재발송',
+          newId,
+          targetNotice.title,
+          targetNotice.target,
+          '기존 ID: ' + noticeId + ' → 재발송 ID: ' + newId
+        );
+
+        const version = bumpVersion_();
+        return jsonOutput_({
+          ok: true,
+          mode: 'resend',
+          oldNoticeId: noticeId,
+          newNoticeId: newId,
+          version: version
+        });
+      }
+
+      if (mode === 'sendNow') {
+        sheet.getRange(targetNotice.rowIndex, 8).setValue(true);
+        sheet.getRange(targetNotice.rowIndex, 9).setNumberFormat('@').setValue(nowIso);
+        sheet.getRange(targetNotice.rowIndex, 12).setNumberFormat('@').setValue(nowIso);
+
+        writeAuditLog_(
+          ss,
+          actor,
+          '즉시발송전환',
+          noticeId,
+          targetNotice.title,
+          targetNotice.target,
+          '예약 대기 공지를 즉시 발송으로 전환 (기존 예약: ' + (formatKstDateTime_(targetNotice.scheduledAt) || '-') + ')'
+        );
+
+        const version = bumpVersion_();
+        return jsonOutput_({
+          ok: true,
+          mode: 'sendNow',
+          noticeId: noticeId,
+          scheduledAt: nowIso,
+          version: version
+        });
+      }
+
+      if (mode === 'cancelSchedule') {
+        sheet.getRange(targetNotice.rowIndex, 8).setValue(false);
+        sheet.getRange(targetNotice.rowIndex, 9).setNumberFormat('@').setValue(nowIso);
+
+        writeAuditLog_(
+          ss,
+          actor,
+          '예약취소',
+          noticeId,
+          targetNotice.title,
+          targetNotice.target,
+          '예약 발송 취소됨 (예정 시각: ' + (formatKstDateTime_(targetNotice.scheduledAt) || '-') + ')'
+        );
+
+        const version = bumpVersion_();
+        return jsonOutput_({
+          ok: true,
+          mode: 'cancelSchedule',
+          noticeId: noticeId,
+          active: false,
+          version: version
+        });
+      }
+
+      const nextActive = payload.active !== undefined ? Boolean(payload.active) : !targetNotice.active;
+      sheet.getRange(targetNotice.rowIndex, 8).setValue(nextActive);
+      sheet.getRange(targetNotice.rowIndex, 9).setNumberFormat('@').setValue(nowIso);
+
+      writeAuditLog_(
+        ss,
+        actor,
+        nextActive ? '공지재활성화' : '조기종료',
+        noticeId,
+        targetNotice.title,
+        targetNotice.target,
+        nextActive ? '관리자에 의해 공지가 다시 활성화됨' : '관리자에 의해 공지 조기 종료(비활성화)됨'
+      );
+
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        mode: 'toggle',
+        noticeId: noticeId,
+        active: nextActive,
+        version: version
+      });
+    }
+
+    // 3) IPass 전자칠판 목록 일괄 동기화 (SUPER 전용)
+    if (action === 'syncBoards') {
+      if (currentUser.role !== 'SUPER') {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 전자칠판 IP 및 단말기 목록을 동기화할 수 있습니다.' });
+      }
+
+      const incoming = Array.isArray(payload.boards) ? payload.boards : [];
+      const replaceAll = Boolean(payload.replaceAll);
+
+      if (incoming.length === 0) {
+        return jsonOutput_({ ok: false, error: '동기화할 칠판 데이터가 없습니다.' });
+      }
+
+      const sheet = ss.getSheetByName(SHEET_BOARDS);
+      const existing = readBoards_(ss, now.getTime());
+      const existingMap = {};
+      existing.forEach(function (b) {
+        existingMap[b.roomCode] = b;
+      });
+
+      if (replaceAll) {
+        const lastRow = sheet.getLastRow();
+        if (lastRow >= 2) {
+          sheet.deleteRows(2, lastRow - 1);
+        }
+        const rows = [];
+        const seen = {};
+        incoming.forEach(function (item) {
+          const code = normalizeText_(item.roomCode);
+          if (!code || seen[code]) return;
+          seen[code] = true;
+          const prev = existingMap[code];
+          rows.push([
+            code,
+            normalizeText_(item.roomName) || code,
+            normalizeText_(item.ip),
+            prev ? prev.lastSeen : '',
+            prev ? prev.status : '오프라인',
+            prev ? prev.screenState : ''
+          ]);
+        });
+        if (rows.length > 0) {
+          sheet.getRange(2, 1, rows.length, 6).setNumberFormat('@').setValues(rows);
+        }
+        writeAuditLog_(
+          ss,
+          actor,
+          '칠판동기화',
+          '-',
+          '전자칠판 목록 일괄 동기화',
+          String(rows.length) + '개 교실',
+          '전체 덮어쓰기 모드 (' + rows.length + '건 반영)'
+        );
+        const version = bumpVersion_();
+        return jsonOutput_({ ok: true, count: rows.length, replaceAll: true, version: version });
+      } else {
+        let updatedCount = 0;
+        const toAppend = [];
+        incoming.forEach(function (item) {
+          const code = normalizeText_(item.roomCode);
+          if (!code) return;
+          const name = normalizeText_(item.roomName) || code;
+          const ip = normalizeText_(item.ip);
+          const prev = existingMap[code];
+          if (prev) {
+            sheet.getRange(prev.rowIndex, 1, 1, 3)
+              .setNumberFormat('@')
+              .setValues([[code, name, ip]]);
+            updatedCount++;
+          } else {
+            toAppend.push([code, name, ip, '', '오프라인', '']);
+          }
+        });
+        if (toAppend.length > 0) {
+          const startRow = sheet.getLastRow() + 1;
+          sheet.getRange(startRow, 1, toAppend.length, 6).setNumberFormat('@').setValues(toAppend);
+        }
+        writeAuditLog_(
+          ss,
+          actor,
+          '칠판동기화',
+          '-',
+          '전자칠판 목록 일괄 동기화',
+          String(updatedCount + toAppend.length) + '개 교실',
+          '병합 업데이트 모드 (수정 ' + updatedCount + '건, 신규 ' + toAppend.length + '건)'
+        );
+        const version = bumpVersion_();
+        return jsonOutput_({
+          ok: true,
+          count: updatedCount + toAppend.length,
+          updated: updatedCount,
+          added: toAppend.length,
+          version: version
+        });
+      }
+    }
+
+    // 4) 단말기 삭제 (SUPER 전용)
+    if (action === 'deleteBoard') {
+      if (currentUser.role !== 'SUPER') {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 전자칠판 단말기를 삭제할 수 있습니다.' });
+      }
+
+      const roomCode = normalizeText_(payload.roomCode);
+      const sheet = ss.getSheetByName(SHEET_BOARDS);
+      const boards = readBoards_(ss, now.getTime());
+      for (let i = 0; i < boards.length; i++) {
+        if (boards[i].roomCode === roomCode) {
+          sheet.deleteRow(boards[i].rowIndex);
+          writeAuditLog_(
+            ss,
+            actor,
+            '단말기삭제',
+            '-',
+            '전자칠판 단말기 삭제',
+            roomCode,
+            '호실코드 ' + roomCode + ' (' + boards[i].roomName + ') 삭제'
+          );
+          const version = bumpVersion_();
+          return jsonOutput_({ ok: true, roomCode: roomCode, version: version });
+        }
+      }
+      return jsonOutput_({ ok: false, error: '해당 호실을 찾을 수 없습니다.' });
+    }
+
+    // 5) 교직원 계정 생성/수정 (SUPER 전용)
+    if (action === 'saveUser') {
+      if (currentUser.role !== 'SUPER') {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 교직원 계정을 관리할 수 있습니다.' });
+      }
+
+      const isEdit = Boolean(payload.isEdit);
+      const userId = normalizeText_(payload.userId);
+      const name = normalizeText_(payload.name);
+      const department = normalizeText_(payload.department);
+      const pin = normalizeText_(payload.pin);
+      const role = normalizeRole_(payload.role);
+      const assignedRooms = normalizeText_(payload.assignedRooms);
+      const active = payload.active !== undefined ? Boolean(payload.active) : true;
+
+      if (!userId || !name) {
+        return jsonOutput_({ ok: false, error: '사용자ID와 이름을 모두 입력해 주세요.' });
+      }
+      if (pin && !/^\d{4}$/.test(pin)) {
+        return jsonOutput_({ ok: false, error: 'PIN 번호는 숫자 4자리로 입력해 주세요.' });
+      }
+
+      const sheet = ss.getSheetByName(SHEET_USERS);
+      const users = readUsers_(ss);
+      let existing = null;
+      for (let i = 0; i < users.length; i++) {
+        if (users[i].userId === userId) {
+          existing = users[i];
+          break;
+        }
+      }
+
+      if (isEdit) {
+        if (!existing) {
+          return jsonOutput_({ ok: false, error: '수정할 계정을 찾을 수 없습니다: ' + userId });
+        }
+        if (existing.userId === currentUser.userId && (!active || role !== 'SUPER')) {
+          return jsonOutput_({ ok: false, error: '현재 로그인된 본인의 최고관리자 계정은 비활성화하거나 강등할 수 없습니다.' });
+        }
+
+        const nextPin = pin || existing.pin;
+        sheet.getRange(existing.rowIndex, 1, 1, 6).setNumberFormat('@');
+        sheet.getRange(existing.rowIndex, 1, 1, 7).setValues([[
+          userId,
+          name,
+          department,
+          nextPin,
+          role,
+          assignedRooms,
+          active
+        ]]);
+
+        writeAuditLog_(
+          ss,
+          actor,
+          '교직원수정',
+          userId,
+          name + (department ? ' (' + department + ')' : ''),
+          assignedRooms || '-',
+          '권한: ' + role + ' · 상태: ' + (active ? '활성' : '비활성') + (pin ? ' · PIN 변경됨' : '')
+        );
+
+        const version = bumpVersion_();
+        return jsonOutput_({ ok: true, mode: 'update', version: version });
+      } else {
+        if (existing) {
+          return jsonOutput_({ ok: false, error: '이미 존재하는 사용자ID입니다: ' + userId });
+        }
+        if (!pin) {
+          return jsonOutput_({ ok: false, error: '신규 계정 등록 시 4자리 PIN 번호가 필요합니다.' });
+        }
+
+        const nextRow = sheet.getLastRow() + 1;
+        sheet.getRange(nextRow, 1, 1, 6).setNumberFormat('@');
+        sheet.getRange(nextRow, 1, 1, 7).setValues([[
+          userId,
+          name,
+          department,
+          pin,
+          role,
+          assignedRooms,
+          active
+        ]]);
+
+        writeAuditLog_(
+          ss,
+          actor,
+          '교직원등록',
+          userId,
+          name + (department ? ' (' + department + ')' : ''),
+          assignedRooms || '-',
+          '신규 계정 생성 (권한: ' + role + ')'
+        );
+
+        const version = bumpVersion_();
+        return jsonOutput_({ ok: true, mode: 'create', version: version });
+      }
+    }
+
+    // 6) 교직원 계정 삭제 (SUPER 전용)
+    if (action === 'deleteUser') {
+      if (currentUser.role !== 'SUPER') {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 교직원 계정을 삭제할 수 있습니다.' });
+      }
+
+      const targetUserId = normalizeText_(payload.userId);
+      if (!targetUserId) {
+        return jsonOutput_({ ok: false, error: '삭제할 사용자ID가 필요합니다.' });
+      }
+      if (targetUserId === currentUser.userId) {
+        return jsonOutput_({ ok: false, error: '현재 로그인 중인 본인 계정은 삭제할 수 없습니다.' });
+      }
+
+      const sheet = ss.getSheetByName(SHEET_USERS);
+      const users = readUsers_(ss);
+      for (let i = 0; i < users.length; i++) {
+        if (users[i].userId === targetUserId) {
+          const target = users[i];
+          sheet.deleteRow(target.rowIndex);
+          writeAuditLog_(
+            ss,
+            actor,
+            '교직원삭제',
+            targetUserId,
+            target.name + (target.department ? ' (' + target.department + ')' : ''),
+            target.assignedRoomsRaw || '-',
+            '권한 ' + target.role + ' 계정 삭제'
+          );
+          const version = bumpVersion_();
+          return jsonOutput_({ ok: true, userId: targetUserId, version: version });
+        }
+      }
+      return jsonOutput_({ ok: false, error: '해당 사용자를 찾을 수 없습니다.' });
+    }
+
+    return jsonOutput_({ ok: false, error: '지원하지 않는 action입니다: ' + action });
+  } catch (err) {
+    return jsonOutput_({
+      ok: false,
+      error: err && err.message ? err.message : String(err)
+    });
+  } finally {
+    lock.releaseLock();
+  }
+}

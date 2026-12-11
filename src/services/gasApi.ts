@@ -1,0 +1,350 @@
+import type {
+  AdminSyncResponse,
+  AuditLogsResponse,
+  BoardSyncResponse,
+  LoginResponse,
+  NoticeType,
+  ParsedBoardInput,
+  PingResponse,
+  PublicRoomsResponse,
+  UserRole,
+  UsersResponse,
+} from '../types';
+
+export class GasApiError extends Error {
+  authFailed?: boolean;
+  authRequired?: boolean;
+
+  constructor(message: string, options?: { authFailed?: boolean; authRequired?: boolean }) {
+    super(message);
+    this.name = 'GasApiError';
+    this.authFailed = options?.authFailed;
+    this.authRequired = options?.authRequired;
+  }
+}
+
+function buildGetUrl(baseUrl: string, params: Record<string, string>): string {
+  const cleanBase = baseUrl.trim();
+  if (!cleanBase) {
+    throw new GasApiError('Google Apps Script 웹 앱 URL이 설정되지 않았습니다.');
+  }
+  const url = new URL(cleanBase);
+  Object.entries(params).forEach(([k, v]) => {
+    url.searchParams.set(k, v);
+  });
+  // 브라우저 및 프록시 캐싱 우회를 위한 타임스탬프 쿼리 강제 부착
+  url.searchParams.set('t', String(Date.now()));
+  return url.toString();
+}
+
+async function fetchJsonGet<T>(url: string): Promise<T> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new GasApiError('네트워크 연결이 오프라인 상태입니다.');
+  }
+
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      throw new GasApiError(`서버 응답 오류 (HTTP ${response.status})`);
+    }
+
+    const text = await response.text();
+    try {
+      const data = JSON.parse(text) as T & {
+        ok?: boolean;
+        error?: string;
+        authFailed?: boolean;
+        authRequired?: boolean;
+      };
+      if (data && data.ok === false) {
+        throw new GasApiError(data.error || 'GAS 처리 중 오류가 발생했습니다.', {
+          authFailed: data.authFailed,
+          authRequired: data.authRequired,
+        });
+      }
+      return data;
+    } catch (parseErr) {
+      if (parseErr instanceof GasApiError) throw parseErr;
+      throw new GasApiError('GAS 응답을 JSON으로 해석할 수 없습니다. 배포 권한("모든 사용자")을 확인해 주세요.');
+    }
+  } catch (err) {
+    if (err instanceof GasApiError) throw err;
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new GasApiError('서버 응답 시간이 초과되었습니다 (15초).');
+    }
+    throw new GasApiError(err instanceof Error ? err.message : '서버에 연결할 수 없습니다.');
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
+async function postJsonGas<T>(baseUrl: string, payload: Record<string, unknown>): Promise<T> {
+  const cleanBase = baseUrl.trim();
+  if (!cleanBase) {
+    throw new GasApiError('Google Apps Script 웹 앱 URL이 설정되지 않았습니다.');
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new GasApiError('네트워크 연결이 오프라인 상태입니다.');
+  }
+
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 18000);
+
+  try {
+    // CORS Preflight(OPTIONS) 우회를 위해 text/plain;charset=utf-8 사용
+    const response = await fetch(cleanBase, {
+      method: 'POST',
+      redirect: 'follow',
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      throw new GasApiError(`서버 전송 오류 (HTTP ${response.status})`);
+    }
+
+    const text = await response.text();
+    try {
+      const data = JSON.parse(text) as T & {
+        ok?: boolean;
+        error?: string;
+        authFailed?: boolean;
+        authRequired?: boolean;
+      };
+      if (data && data.ok === false) {
+        throw new GasApiError(data.error || '요청 처리에 실패했습니다.', {
+          authFailed: data.authFailed,
+          authRequired: data.authRequired,
+        });
+      }
+      return data;
+    } catch (parseErr) {
+      if (parseErr instanceof GasApiError) throw parseErr;
+      throw new GasApiError('GAS POST 응답을 해석할 수 없습니다.');
+    }
+  } catch (err) {
+    if (err instanceof GasApiError) throw err;
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new GasApiError('요청 처리 시간이 초과되었습니다.');
+    }
+    throw new GasApiError(err instanceof Error ? err.message : '요청 전송 중 오류가 발생했습니다.');
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
+export async function pingGas(gasUrl: string): Promise<PingResponse> {
+  const url = buildGetUrl(gasUrl, { action: 'ping' });
+  return fetchJsonGet<PingResponse>(url);
+}
+
+export async function fetchPublicRooms(gasUrl: string): Promise<PublicRoomsResponse> {
+  const url = buildGetUrl(gasUrl, { action: 'publicRooms' });
+  return fetchJsonGet<PublicRoomsResponse>(url);
+}
+
+export async function loginUser(
+  gasUrl: string,
+  identifier: string,
+  pin: string,
+): Promise<LoginResponse> {
+  return postJsonGas<LoginResponse>(gasUrl, {
+    action: 'login',
+    identifier: identifier.trim(),
+    pin: pin.trim(),
+  });
+}
+
+export async function logoutUser(gasUrl: string, authToken: string): Promise<void> {
+  try {
+    await postJsonGas<{ ok: boolean }>(gasUrl, {
+      action: 'logout',
+      authToken,
+    });
+  } catch {
+    // 로그아웃 요청 실패 시에도 로컬 세션은 즉시 파기
+  }
+}
+
+export async function fetchBoardSync(
+  gasUrl: string,
+  roomCode: string,
+  screenState?: 'visible' | 'hidden',
+): Promise<BoardSyncResponse> {
+  const resolvedState: 'visible' | 'hidden' =
+    screenState ||
+    (typeof document !== 'undefined' && document.visibilityState === 'hidden'
+      ? 'hidden'
+      : 'visible');
+  const url = buildGetUrl(gasUrl, {
+    action: 'boardSync',
+    room: roomCode,
+    state: resolvedState,
+  });
+  return fetchJsonGet<BoardSyncResponse>(url);
+}
+
+export async function sendBoardStateHeartbeat(
+  gasUrl: string,
+  roomCode: string,
+  screenState: 'visible' | 'hidden',
+): Promise<void> {
+  const cleanBase = gasUrl.trim();
+  if (!cleanBase) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  try {
+    const url = buildGetUrl(cleanBase, {
+      action: 'boardSync',
+      room: roomCode,
+      state: screenState,
+    });
+    await fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+      cache: 'no-store',
+      keepalive: true,
+    });
+  } catch {
+    // 화면 전환 중 네트워크 중단 시 무시
+  }
+}
+
+export async function fetchAdminSync(
+  gasUrl: string,
+  authToken: string,
+): Promise<AdminSyncResponse> {
+  const url = buildGetUrl(gasUrl, { action: 'adminSync', authToken });
+  return fetchJsonGet<AdminSyncResponse>(url);
+}
+
+export async function fetchAuditLogs(
+  gasUrl: string,
+  authToken: string,
+  limit = 100,
+): Promise<AuditLogsResponse> {
+  const url = buildGetUrl(gasUrl, {
+    action: 'getAuditLogs',
+    authToken,
+    limit: String(limit),
+  });
+  return fetchJsonGet<AuditLogsResponse>(url);
+}
+
+export async function fetchUsers(gasUrl: string, authToken: string): Promise<UsersResponse> {
+  const url = buildGetUrl(gasUrl, { action: 'getUsers', authToken });
+  return fetchJsonGet<UsersResponse>(url);
+}
+
+export async function saveUser(
+  gasUrl: string,
+  authToken: string,
+  params: {
+    isEdit: boolean;
+    userId: string;
+    name: string;
+    department: string;
+    pin?: string;
+    role: UserRole;
+    assignedRooms: string;
+    active: boolean;
+  },
+) {
+  return postJsonGas<{ ok: boolean; mode: string; version: string }>(gasUrl, {
+    action: 'saveUser',
+    authToken,
+    ...params,
+  });
+}
+
+export async function deleteUser(gasUrl: string, authToken: string, userId: string) {
+  return postJsonGas<{ ok: boolean; userId: string; version: string }>(gasUrl, {
+    action: 'deleteUser',
+    authToken,
+    userId,
+  });
+}
+
+export async function createNotice(
+  gasUrl: string,
+  authToken: string,
+  params: {
+    type: NoticeType;
+    target: string;
+    title: string;
+    content: string;
+    expiresAt: string;
+    scheduledAt?: string;
+  },
+) {
+  return postJsonGas<{ ok: boolean; version: string; notice: import('../types').Notice }>(gasUrl, {
+    action: 'createNotice',
+    authToken,
+    ...params,
+  });
+}
+
+export async function toggleNotice(
+  gasUrl: string,
+  authToken: string,
+  params: {
+    noticeId: string;
+    mode: 'toggle' | 'delete' | 'resend' | 'sendNow' | 'cancelSchedule';
+    active?: boolean;
+  },
+) {
+  return postJsonGas<{
+    ok: boolean;
+    version: string;
+    mode: string;
+    newNoticeId?: string;
+    scheduledAt?: string;
+  }>(gasUrl, {
+    action: 'toggleNotice',
+    authToken,
+    ...params,
+  });
+}
+
+export async function ackNotice(gasUrl: string, roomCode: string, noticeId: string) {
+  return postJsonGas<{ ok: boolean; version: string; ackedAt: string }>(gasUrl, {
+    action: 'ackNotice',
+    roomCode,
+    noticeId,
+  });
+}
+
+export async function syncBoards(
+  gasUrl: string,
+  authToken: string,
+  boards: ParsedBoardInput[],
+  replaceAll = false,
+) {
+  return postJsonGas<{ ok: boolean; count: number; version: string }>(gasUrl, {
+    action: 'syncBoards',
+    authToken,
+    boards,
+    replaceAll,
+  });
+}
+
+export async function deleteBoard(gasUrl: string, authToken: string, roomCode: string) {
+  return postJsonGas<{ ok: boolean; version: string }>(gasUrl, {
+    action: 'deleteBoard',
+    authToken,
+    roomCode,
+  });
+}

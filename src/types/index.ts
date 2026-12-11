@@ -1,0 +1,199 @@
+export type NoticeType = '긴급공지' | '분실물' | '대여·반납' | '일반안내';
+
+export type UserRole = 'SUPER' | 'ADMIN' | 'TEACHER';
+
+export interface AuthUser {
+  userId: string;
+  name: string;
+  department: string;
+  role: UserRole;
+  assignedRooms: string[];
+  assignedRoomsRaw?: string;
+  active: boolean;
+}
+
+export interface AuthSession {
+  token: string;
+  user: AuthUser;
+  portalMode?: 'school' | 'system';
+}
+
+export type BuiltInExpirationPreset =
+  | '30m'
+  | '1h'
+  | '2h'
+  | 'today1630'
+  | 'today17'
+  | 'tomorrow17'
+  | 'manual'
+  | 'custom_datetime';
+
+export interface CustomExpirationPreset {
+  id: string;
+  label: string;
+  mode: 'relative' | 'timeOfDay';
+  relativeAmount?: number;
+  relativeUnit?: 'minutes' | 'hours';
+  timeHHmm?: string; // 예: '15:20'
+}
+
+export type ExpirationPreset = BuiltInExpirationPreset | string;
+
+export interface NoticeTemplate {
+  id: string;
+  label: string;
+  icon?: string;
+  type: NoticeType;
+  title: string;
+  content: string;
+  expiration: ExpirationPreset;
+  isCustom?: boolean;
+}
+
+export interface Notice {
+  id: string;
+  type: NoticeType;
+  target: string; // 'ALL' 또는 '3-1,3-2'
+  title: string;
+  content: string;
+  createdAt: string;
+  expiresAt: string;
+  active: boolean;
+  updatedAt: string;
+  authorId?: string;
+  authorName?: string;
+  scheduledAt?: string;
+}
+
+export interface BoardDevice {
+  roomCode: string;
+  roomName: string;
+  ip: string;
+  lastSeen: string;
+  status: '온라인' | '오프라인';
+  screenState?: 'visible' | 'hidden' | '';
+}
+
+export interface AckLog {
+  ackedAt: string;
+  roomCode: string;
+  noticeId: string;
+  status: string;
+}
+
+export type AuditActionType =
+  | '공지발송'
+  | '예약등록'
+  | '즉시발송전환'
+  | '예약취소'
+  | '공지재발송'
+  | '조기종료'
+  | '공지재활성화'
+  | '공지삭제'
+  | '칠판동기화'
+  | '단말기삭제'
+  | '교직원등록'
+  | '교직원수정'
+  | '교직원삭제'
+  | string;
+
+export interface AuditLog {
+  loggedAt: string;
+  actor: string;
+  actionType: AuditActionType;
+  noticeId: string;
+  noticeTitle: string;
+  targetRooms: string;
+  details: string;
+}
+
+export interface RoomInfo {
+  roomCode: string;
+  roomName: string;
+  ip: string;
+  registered: boolean;
+}
+
+export interface PublicRoom {
+  roomCode: string;
+  roomName: string;
+}
+
+export interface PublicRoomsResponse {
+  ok: boolean;
+  serverTime?: string;
+  version?: string;
+  rooms?: PublicRoom[];
+  error?: string;
+}
+
+export interface PingResponse {
+  ok: boolean;
+  serverTime?: string;
+  version?: string;
+  sheetReady?: boolean;
+  spreadsheetName?: string;
+  error?: string;
+}
+
+export interface LoginResponse {
+  ok: boolean;
+  token?: string;
+  user?: AuthUser;
+  authFailed?: boolean;
+  error?: string;
+}
+
+export interface BoardSyncResponse {
+  ok: boolean;
+  serverTime?: string;
+  version?: string;
+  roomInfo?: RoomInfo;
+  notices?: Notice[];
+  ackedNoticeIds?: string[];
+  error?: string;
+}
+
+export interface AdminSyncResponse {
+  ok: boolean;
+  authRequired?: boolean;
+  serverTime?: string;
+  version?: string;
+  currentUser?: AuthUser;
+  boards?: BoardDevice[];
+  notices?: Notice[];
+  ackLogs?: AckLog[];
+  auditLogs?: AuditLog[];
+  users?: AuthUser[];
+  error?: string;
+}
+
+export interface AuditLogsResponse {
+  ok: boolean;
+  authRequired?: boolean;
+  serverTime?: string;
+  version?: string;
+  auditLogs?: AuditLog[];
+  error?: string;
+}
+
+export interface UsersResponse {
+  ok: boolean;
+  authRequired?: boolean;
+  serverTime?: string;
+  version?: string;
+  users?: AuthUser[];
+  error?: string;
+}
+
+export interface ParsedBoardInput {
+  roomCode: string;
+  roomName: string;
+  ip: string;
+}
+
+export interface PendingAckItem {
+  roomCode: string;
+  noticeId: string;
+  queuedAt: string;
+}
