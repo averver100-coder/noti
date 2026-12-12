@@ -9,6 +9,8 @@ import type {
   ParsedBoardInput,
   PingResponse,
   PublicRoomsResponse,
+  PublicStaffListResponse,
+  ResolveUserEntryResponse,
   SystemSettings,
   UserRole,
   UsersResponse,
@@ -157,6 +159,22 @@ export async function pingGas(gasUrl: string): Promise<PingResponse> {
 export async function fetchPublicRooms(gasUrl: string): Promise<PublicRoomsResponse> {
   const url = buildGetUrl(gasUrl, { action: 'publicRooms' });
   return fetchJsonGet<PublicRoomsResponse>(url);
+}
+
+export async function fetchPublicStaffList(gasUrl: string): Promise<PublicStaffListResponse> {
+  const url = buildGetUrl(gasUrl, { action: 'publicStaffList' });
+  return fetchJsonGet<PublicStaffListResponse>(url);
+}
+
+export async function resolveUserEntry(
+  gasUrl: string,
+  params: { query?: string; userId?: string },
+): Promise<ResolveUserEntryResponse> {
+  return postJsonGas<ResolveUserEntryResponse>(gasUrl, {
+    action: 'resolveUserEntry',
+    ...(params.query ? { query: params.query.trim() } : {}),
+    ...(params.userId ? { userId: params.userId.trim() } : {}),
+  });
 }
 
 export async function loginUser(

@@ -173,19 +173,19 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
                 알림On 단말기 초기 설정
               </h1>
               <p className="hidden sm:block text-xs text-slate-400">
-                교실 전자칠판 · 태블릿 1회 고정 설정
+                /class · 교실 전자칠판 · 태블릿 1회 고정 설정
               </p>
             </div>
           </div>
 
-          {/* 우측: 교직원 공지 발송 로그인 전환 버튼 */}
+          {/* 우측: 교직원 시작 화면 이동 버튼 */}
           <button
             type="button"
             onClick={onOpenStaffLogin}
             className="inline-flex items-center gap-2 rounded-xl border border-sky-400/50 bg-sky-600 px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-sky-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Lock className="h-4 w-4 shrink-0" />
-            <span>교직원 공지 발송 로그인</span>
+            <span>선생님 시작 화면</span>
           </button>
         </div>
       </header>

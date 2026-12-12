@@ -34,10 +34,12 @@ export const DEFAULT_PRODUCTION_BASE_URL = 'https://noti.srider.kr';
 
 export const STORAGE_KEYS = {
   GAS_URL: 'alim_on_gas_url',
-  FIXED_ROOM: 'noti_fixed_room',
+  FIXED_ROOM: 'noti_classroom_id',
+  LEGACY_FIXED_ROOM: 'noti_fixed_room',
   FIXED_ROOM_NAME: 'noti_fixed_room_name',
   CACHED_PUBLIC_ROOMS: 'noti_cached_public_rooms',
-  STAFF_SESSION: 'noti_staff_session',
+  STAFF_SESSION: 'noti_user',
+  LEGACY_STAFF_SESSION: 'noti_staff_session',
   SOUND_ENABLED: 'alim_on_sound_enabled',
   TTS_ENABLED: 'alim_on_tts_enabled',
   WAKE_LOCK_ENABLED: 'alim_on_wake_lock_enabled',
@@ -347,7 +349,14 @@ export function saveCustomNoticeTemplates(templates: NoticeTemplate[]): void {
 
 export function getFixedRoom(): string {
   try {
-    return localStorage.getItem(STORAGE_KEYS.FIXED_ROOM)?.trim() || '';
+    const current = localStorage.getItem(STORAGE_KEYS.FIXED_ROOM)?.trim() || '';
+    if (current) return current;
+    const legacy = localStorage.getItem(STORAGE_KEYS.LEGACY_FIXED_ROOM)?.trim() || '';
+    if (legacy) {
+      localStorage.setItem(STORAGE_KEYS.FIXED_ROOM, legacy);
+      return legacy;
+    }
+    return '';
   } catch {
     return '';
   }
@@ -366,10 +375,12 @@ export function saveFixedRoom(roomCode: string, roomName?: string): void {
     const cleanCode = roomCode.trim();
     if (!cleanCode) {
       localStorage.removeItem(STORAGE_KEYS.FIXED_ROOM);
+      localStorage.removeItem(STORAGE_KEYS.LEGACY_FIXED_ROOM);
       localStorage.removeItem(STORAGE_KEYS.FIXED_ROOM_NAME);
       return;
     }
     localStorage.setItem(STORAGE_KEYS.FIXED_ROOM, cleanCode);
+    localStorage.removeItem(STORAGE_KEYS.LEGACY_FIXED_ROOM);
     if (roomName && roomName.trim()) {
       localStorage.setItem(STORAGE_KEYS.FIXED_ROOM_NAME, roomName.trim());
     } else {
@@ -383,6 +394,7 @@ export function saveFixedRoom(roomCode: string, roomName?: string): void {
 export function clearFixedRoom(): void {
   try {
     localStorage.removeItem(STORAGE_KEYS.FIXED_ROOM);
+    localStorage.removeItem(STORAGE_KEYS.LEGACY_FIXED_ROOM);
     localStorage.removeItem(STORAGE_KEYS.FIXED_ROOM_NAME);
   } catch {
     // 무시
@@ -428,7 +440,15 @@ export function saveCachedPublicRooms(rooms: PublicRoom[]): void {
 
 export function loadStaffSession(): AuthSession | null {
   try {
-    const raw = sessionStorage.getItem(STORAGE_KEYS.STAFF_SESSION);
+    let raw = localStorage.getItem(STORAGE_KEYS.STAFF_SESSION);
+    if (!raw) {
+      const legacy = sessionStorage.getItem(STORAGE_KEYS.LEGACY_STAFF_SESSION);
+      if (legacy) {
+        localStorage.setItem(STORAGE_KEYS.STAFF_SESSION, legacy);
+        sessionStorage.removeItem(STORAGE_KEYS.LEGACY_STAFF_SESSION);
+        raw = legacy;
+      }
+    }
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<AuthSession>;
     if (!parsed || typeof parsed.token !== 'string' || !parsed.token || !parsed.user?.userId) {
@@ -443,9 +463,10 @@ export function loadStaffSession(): AuthSession | null {
 export function saveStaffSession(session: AuthSession | null): void {
   try {
     if (!session) {
-      sessionStorage.removeItem(STORAGE_KEYS.STAFF_SESSION);
+      localStorage.removeItem(STORAGE_KEYS.STAFF_SESSION);
+      sessionStorage.removeItem(STORAGE_KEYS.LEGACY_STAFF_SESSION);
     } else {
-      sessionStorage.setItem(STORAGE_KEYS.STAFF_SESSION, JSON.stringify(session));
+      localStorage.setItem(STORAGE_KEYS.STAFF_SESSION, JSON.stringify(session));
     }
   } catch {
     // 무시

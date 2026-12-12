@@ -911,6 +911,36 @@ function doGet(e) {
       });
     }
 
+    if (action === 'publicStaffList') {
+      const staffList = readUsers_(ss)
+        .filter(function (u) {
+          return u.active !== false && (u.role === 'TEACHER' || u.role === 'ADMIN');
+        })
+        .map(function (u) {
+          const cleanRooms =
+            u.assignedRoomsRaw && u.assignedRoomsRaw.toUpperCase() !== 'ALL'
+              ? u.assignedRoomsRaw
+              : '';
+          const target =
+            u.role === 'TEACHER'
+              ? (cleanRooms || u.department || '')
+              : (u.department || cleanRooms || '');
+          return {
+            userId: u.userId,
+            name: u.name,
+            role: u.role,
+            target: target
+          };
+        });
+
+      return jsonOutput_({
+        ok: true,
+        serverTime: nowIso,
+        version: getVersion_(),
+        publicStaffList: staffList
+      });
+    }
+
     if (action === 'adminSync') {
       const auth = verifySession_(ss, authToken, ['SUPER', 'ADMIN', 'TEACHER']);
       if (!auth.ok) {
@@ -1132,6 +1162,79 @@ function doPost(e) {
     const ss = ensureSheetsReady_();
     const now = new Date();
     const nowIso = now.toISOString();
+
+    // 0-0) 교직원 성함/ID 단일 조회 및 자동 역할 진입 (동명이인 분기 + 관리자 PIN 확인)
+    if (action === 'resolveUserEntry') {
+      const cleanUserId = normalizeText_(payload.userId);
+      const cleanQuery = normalizeText_(payload.query || payload.identifier || payload.name);
+
+      if (!cleanUserId && !cleanQuery) {
+        return jsonOutput_({ ok: false, error: '선생님 성함을 입력해 주세요.' });
+      }
+
+      const users = readUsers_(ss);
+      const activeUsers = users.filter(function (u) {
+        return Boolean(u.active);
+      });
+
+      let matches = [];
+      if (cleanUserId) {
+        matches = activeUsers.filter(function (u) {
+          return u.userId === cleanUserId;
+        });
+      } else {
+        const lowerQuery = cleanQuery.toLowerCase();
+        matches = activeUsers.filter(function (u) {
+          return u.name === cleanQuery || u.userId.toLowerCase() === lowerQuery;
+        });
+        if (matches.length === 0) {
+          const compactQuery = cleanQuery.replace(/\s+/g, '');
+          matches = activeUsers.filter(function (u) {
+            return u.name.replace(/\s+/g, '') === compactQuery;
+          });
+        }
+      }
+
+      if (matches.length === 0) {
+        return jsonOutput_({
+          ok: true,
+          status: 'not_found',
+          message: '등록된 교직원 명단에서 찾을 수 없습니다. 교육정보부에 문의해 주세요.'
+        });
+      }
+
+      if (matches.length > 1) {
+        return jsonOutput_({
+          ok: true,
+          status: 'multiple',
+          candidates: matches.map(function (u) {
+            const safe = sanitizeUser_(u);
+            safe.hasPin = Boolean(u.pin && u.pin.length > 0);
+            return safe;
+          })
+        });
+      }
+
+      const target = matches[0];
+      const requiresPin = (target.role === 'ADMIN' || target.role === 'SUPER') && Boolean(target.pin && target.pin.length > 0);
+      if (requiresPin) {
+        const safeUser = sanitizeUser_(target);
+        safeUser.hasPin = true;
+        return jsonOutput_({
+          ok: true,
+          status: 'pin_required',
+          user: safeUser
+        });
+      }
+
+      const token = createSession_(target);
+      return jsonOutput_({
+        ok: true,
+        status: 'authenticated',
+        token: token,
+        user: sanitizeUser_(target)
+      });
+    }
 
     // 0) 교직원 로그인 인증
     if (action === 'login') {

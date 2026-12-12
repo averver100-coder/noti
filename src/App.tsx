@@ -10,7 +10,7 @@ import { PinLockScreen } from './components/admin/PinLockScreen';
 import { SuperAdminAuthModal } from './components/admin/SuperAdminAuthModal';
 import { ClassroomView } from './components/classroom/ClassroomView';
 import { DeviceRoomSetup } from './components/classroom/DeviceRoomSetup';
-import { RoleHubScreen } from './components/common/RoleHubScreen';
+import { StaffStartScreen } from './components/common/StaffStartScreen';
 import { HomeroomDashboard } from './components/homeroom/HomeroomDashboard';
 import {
   clearFixedRoom,
@@ -130,19 +130,12 @@ function resolveRouteState(): {
     };
   }
 
-  // 명시적 경로 분기: /setup (교실 전자칠판 초기 고정 설정 화면)
-  if (path === '/setup' || path.startsWith('/setup/')) {
-    return {
-      viewMode: 'setup',
-      activeRoomCode: '',
-      activeRoomName: '',
-      authSession: savedSession,
-    };
-  }
-
-  // 2순위: 기본 경로(/)에서 localStorage에 고정된 교실(noti_fixed_room)이 저장된 경우 → 즉시 전자칠판 실행
+  // 2순위: localStorage에 교실 코드(noti_classroom_id)가 저장된 교실 기기 → 루트(/) 또는 /class 접속 시 항상 전자칠판 실행
   const fixedRoom = getFixedRoom();
   if (fixedRoom) {
+    if (path === '/class' || path.startsWith('/class/') || path === '/setup' || path.startsWith('/setup/')) {
+      navigateBrowserPath('/', true);
+    }
     return {
       viewMode: 'classroom',
       activeRoomCode: fixedRoom,
@@ -151,7 +144,17 @@ function resolveRouteState(): {
     };
   }
 
-  // 3순위: sessionStorage에 로그인된 교직원 세션이 있는 경우 → 권한에 맞는 트랙으로 즉시 진입
+  // 명시적 경로 분기: /class (또는 기존 /setup 호환) → 교실 전자칠판 초기 세팅 화면
+  if (path === '/class' || path.startsWith('/class/') || path === '/setup' || path.startsWith('/setup/')) {
+    return {
+      viewMode: 'setup',
+      activeRoomCode: '',
+      activeRoomName: '',
+      authSession: savedSession,
+    };
+  }
+
+  // 3순위: localStorage에 로그인된 교직원 세션(noti_user)이 있는 경우 → 권한에 맞는 화면으로 즉시 자동 진입
   if (savedSession) {
     if (savedSession.user.role === 'TEACHER') {
       navigateBrowserPath('/my', true);
@@ -171,7 +174,7 @@ function resolveRouteState(): {
     };
   }
 
-  // 4순위: 일반 PC/모바일 최초 접속 → 역할 선택 허브 화면
+  // 4순위: 일반 교직원 PC/모바일 최초 접속 → 성함 단일 입력 시작 화면
   return {
     viewMode: 'hub',
     activeRoomCode: '',
@@ -203,7 +206,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // 역할 선택 허브 → 담임선생님 전용 (/my)
+  // 담임선생님 전용 (/my) 전환
   const handleSelectHomeroomTrack = useCallback(() => {
     navigateBrowserPath('/my');
     setActiveRoomCode('');
@@ -211,7 +214,7 @@ export default function App() {
     setViewMode(authSession ? 'homeroom' : 'login_my');
   }, [authSession]);
 
-  // 역할 선택 허브 → 교감·부장·관리자 통합 관제 (/admin)
+  // 교감·부장·관리자 통합 관제 (/admin) 전환
   const handleSelectAdminTrack = useCallback(() => {
     if (authSession && authSession.user.role === 'TEACHER') {
       navigateBrowserPath('/my');
@@ -224,15 +227,25 @@ export default function App() {
     setViewMode(authSession ? 'admin' : 'login_admin');
   }, [authSession]);
 
-  // 역할 선택 허브 → 교실 전자칠판 초기 고정 설정 (/setup)
-  const handleSelectWhiteboardSetup = useCallback(() => {
-    navigateBrowserPath('/setup');
+  // /class 설정 화면에서 교직원 시작 화면(/)으로 이동
+  const handleOpenStaffStart = useCallback(() => {
     setActiveRoomCode('');
     setActiveRoomName('');
-    setViewMode('setup');
-  }, []);
+    if (authSession) {
+      if (authSession.user.role === 'TEACHER') {
+        navigateBrowserPath('/my');
+        setViewMode('homeroom');
+      } else {
+        navigateBrowserPath('/admin');
+        setViewMode('admin');
+      }
+      return;
+    }
+    navigateBrowserPath('/');
+    setViewMode('hub');
+  }, [authSession]);
 
-  // 단말기 초기 설정 화면에서 교실을 선택·고정
+  // 단말기 초기 설정 화면(/class)에서 교실을 선택·고정 → 즉시 전자칠판 대기 화면으로 전환
   const handleSelectFixedRoom = useCallback((roomCode: string, roomName: string) => {
     const cleanCode = roomCode.trim();
     const cleanName = roomName.trim();
@@ -243,10 +256,10 @@ export default function App() {
     setViewMode('classroom');
   }, []);
 
-  // 전자칠판에서 잠금 해제 후 고정 교실 초기화 → 초기 설정 화면으로 복귀
+  // 전자칠판에서 잠금 해제 후 고정 교실 초기화 → /class 초기 설정 화면으로 복귀
   const handleResetFixedRoom = useCallback(() => {
     clearFixedRoom();
-    navigateBrowserPath('/setup', true);
+    navigateBrowserPath('/class', true);
     setActiveRoomCode('');
     setActiveRoomName('');
     setViewMode('setup');
@@ -259,6 +272,24 @@ export default function App() {
     setActiveRoomCode(cleanRoom);
     setActiveRoomName('');
     setViewMode('classroom');
+  }, []);
+
+  // 성함 단일 입력 시작 화면(/)에서 교직원 확인 완료 시 권한에 따라 자동 라우팅
+  const handleResolvedStartSession = useCallback((session: AuthSession) => {
+    const scopedSession: AuthSession = { ...session, portalMode: 'school' };
+    saveStaffSession(scopedSession);
+    setAuthSession(scopedSession);
+    setActiveRoomCode('');
+    setActiveRoomName('');
+
+    if (scopedSession.user.role === 'TEACHER') {
+      navigateBrowserPath('/my', true);
+      setViewMode('homeroom');
+      return;
+    }
+
+    navigateBrowserPath('/admin', true);
+    setViewMode('admin');
   }, []);
 
   // 일반 트랙(/my, /admin 카드) 로그인 성공 시 권한 및 진입 트랙에 따라 자동 분기
@@ -307,6 +338,7 @@ export default function App() {
     });
   }, []);
 
+  // [사용자 변경] / 로그아웃 → 저장된 noti_user 초기화 후 시작 화면(/)으로 복귀
   const handleLogout = useCallback(() => {
     const gasUrl = getStoredGasUrl();
     if (gasUrl && authSession?.token) {
@@ -314,15 +346,11 @@ export default function App() {
     }
     saveStaffSession(null);
     setAuthSession(null);
-
-    if (viewMode === 'homeroom') {
-      navigateBrowserPath('/my', true);
-      setViewMode('login_my');
-    } else {
-      navigateBrowserPath('/admin', true);
-      setViewMode('login_admin');
-    }
-  }, [authSession, viewMode]);
+    setActiveRoomCode('');
+    setActiveRoomName('');
+    navigateBrowserPath('/', true);
+    setViewMode('hub');
+  }, [authSession]);
 
   const handleBackFromLogin = useCallback(() => {
     const fixedRoom = getFixedRoom();
@@ -341,7 +369,7 @@ export default function App() {
   const fixedRoomNameForBack = getFixedRoomName();
   const loginBackLabel = fixedRoomForBack
     ? `${fixedRoomNameForBack || fixedRoomForBack} 전자칠판으로 돌아가기`
-    : '역할 선택 화면으로 돌아가기';
+    : '알림On 시작 화면으로 돌아가기';
 
   return (
     <>
@@ -399,15 +427,13 @@ export default function App() {
         <DeviceRoomSetup
           gasUrlVersion={gasUrlVersion}
           onSelectFixedRoom={handleSelectFixedRoom}
-          onOpenStaffLogin={handleSelectAdminTrack}
+          onOpenStaffLogin={handleOpenStaffStart}
           onOpenGasSettings={() => setIsGasModalOpen(true)}
           onOpenSuperLogin={() => setIsSuperAuthModalOpen(true)}
         />
       ) : (
-        <RoleHubScreen
-          onSelectHomeroom={handleSelectHomeroomTrack}
-          onSelectAdmin={handleSelectAdminTrack}
-          onSelectWhiteboardSetup={handleSelectWhiteboardSetup}
+        <StaffStartScreen
+          onResolvedSession={handleResolvedStartSession}
           onOpenGasSettings={() => setIsGasModalOpen(true)}
           onOpenSuperLogin={() => setIsSuperAuthModalOpen(true)}
         />

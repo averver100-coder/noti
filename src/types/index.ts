@@ -170,6 +170,35 @@ export interface LoginResponse {
   error?: string;
 }
 
+export interface UserEntryCandidate extends AuthUser {
+  hasPin: boolean;
+}
+
+export interface ResolveUserEntryResponse {
+  ok: boolean;
+  status: 'authenticated' | 'pin_required' | 'multiple' | 'not_found';
+  token?: string;
+  user?: AuthUser;
+  candidates?: UserEntryCandidate[];
+  message?: string;
+  error?: string;
+}
+
+export interface PublicStaffEntry {
+  userId: string;
+  name: string;
+  role: 'TEACHER' | 'ADMIN';
+  target: string;
+}
+
+export interface PublicStaffListResponse {
+  ok: boolean;
+  serverTime?: string;
+  version?: string;
+  publicStaffList?: PublicStaffEntry[];
+  error?: string;
+}
+
 export interface BoardSyncResponse {
   ok: boolean;
   serverTime?: string;

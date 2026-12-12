@@ -1,0 +1,787 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Building2,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  GraduationCap,
+  KeyRound,
+  Link2,
+  Loader2,
+  Lock,
+  ShieldAlert,
+  User,
+} from 'lucide-react';
+import {
+  LOGIN_LOCKOUT_MS,
+  LOGIN_MAX_FAILURES,
+  getStoredGasUrl,
+  loadCachedPublicRooms,
+  loadLoginCooldown,
+  saveCachedPublicRooms,
+  saveLastLoginId,
+  saveLoginCooldown,
+} from '../../constants/config';
+import {
+  GasApiError,
+  fetchPublicRooms,
+  fetchPublicStaffList,
+  loginUser,
+  resolveUserEntry,
+} from '../../services/gasApi';
+import type { AuthSession, PublicStaffEntry, UserEntryCandidate } from '../../types';
+import { filterAndRankStaff } from '../../utils/koreanSearch';
+import { formatRoomNameDisplay } from '../../utils/room';
+import { ChangePinModal } from './ChangePinModal';
+import { BrandLogo } from './BrandLogo';
+import { Footer } from './Footer';
+import { PWAInstallButton } from './PWAInstallButton';
+
+interface StaffStartScreenProps {
+  onResolvedSession: (session: AuthSession) => void;
+  onOpenGasSettings: () => void;
+  onOpenSuperLogin: () => void;
+}
+
+type StepState = 'name' | 'disambiguate' | 'pin';
+
+function formatRemainingTime(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+}
+
+export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
+  onResolvedSession,
+  onOpenGasSettings,
+  onOpenSuperLogin,
+}) => {
+  const gasUrl = getStoredGasUrl();
+  const [step, setStep] = useState<StepState>('name');
+  const [nameInput, setNameInput] = useState('');
+  const [candidates, setCandidates] = useState<UserEntryCandidate[]>([]);
+  const [selectedUser, setSelectedUser] = useState<UserEntryCandidate | null>(null);
+  const [pin, setPin] = useState('');
+  const [showPin, setShowPin] = useState(false);
+  const [isChangePinOpen, setIsChangePinOpen] = useState(false);
+  const [noticeMsg, setNoticeMsg] = useState('');
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const [cooldown, setCooldown] = useState(() => loadLoginCooldown());
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const [staffDirectory, setStaffDirectory] = useState<PublicStaffEntry[]>([]);
+  const [cachedRooms, setCachedRooms] = useState(() => loadCachedPublicRooms());
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const autocompleteRef = useRef<HTMLDivElement>(null);
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const isLockedOut = cooldown.lockedUntil > nowMs;
+  const remainingMs = Math.max(0, cooldown.lockedUntil - nowMs);
+
+  const cachedRoomMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const room of cachedRooms) {
+      map.set(room.roomCode, room.roomName || room.roomCode);
+    }
+    return map;
+  }, [cachedRooms]);
+
+  useEffect(() => {
+    const currentGasUrl = getStoredGasUrl();
+    if (!currentGasUrl) return;
+
+    let cancelled = false;
+    void fetchPublicStaffList(currentGasUrl)
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.publicStaffList)) {
+          setStaffDirectory(res.publicStaffList);
+        }
+      })
+      .catch(() => {
+        // 목록 조회 실패 시에도 직접 성함 입력 후 시작하기는 정상 동작
+      });
+
+    if (cachedRooms.length === 0) {
+      void fetchPublicRooms(currentGasUrl)
+        .then((res) => {
+          if (!cancelled && Array.isArray(res.rooms) && res.rooms.length > 0) {
+            saveCachedPublicRooms(res.rooms);
+            setCachedRooms(res.rooms);
+          }
+        })
+        .catch(() => {
+          // 무시
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [cachedRooms.length]);
+
+  const suggestions = useMemo(() => {
+    if (step !== 'name' || !nameInput.trim()) return [];
+    return filterAndRankStaff(staffDirectory, nameInput, cachedRoomMap, 8);
+  }, [step, staffDirectory, nameInput, cachedRoomMap]);
+
+  useEffect(() => {
+    if (highlightedIndex >= 0 && optionRefs.current[highlightedIndex]) {
+      optionRefs.current[highlightedIndex]?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [highlightedIndex]);
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (
+        autocompleteRef.current &&
+        !autocompleteRef.current.contains(e.target as Node)
+      ) {
+        setDropdownOpen(false);
+        setHighlightedIndex(-1);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
+  useEffect(() => {
+    if (cooldown.lockedUntil <= 0) return;
+    const timer = window.setInterval(() => {
+      const current = Date.now();
+      setNowMs(current);
+      if (current >= cooldown.lockedUntil) {
+        const cleared = { failCount: 0, lockedUntil: 0 };
+        setCooldown(cleared);
+        saveLoginCooldown(cleared);
+        setError('');
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldown.lockedUntil]);
+
+  const formatCandidateSubtitle = (candidate: UserEntryCandidate): string => {
+    if (candidate.role === 'TEACHER') {
+      const primaryCode = candidate.assignedRooms?.[0] || '';
+      if (primaryCode) {
+        const rawRoom = cachedRoomMap.get(primaryCode) || primaryCode;
+        const roomLabel = formatRoomNameDisplay(rawRoom);
+        const extraCount = (candidate.assignedRooms?.length || 0) - 1;
+        const roomText = extraCount > 0 ? `${roomLabel} 외 ${extraCount}실` : roomLabel;
+        return `${roomText} 담임`;
+      }
+      if (candidate.department) {
+        return `${candidate.department} · 담임`;
+      }
+      return '담임 선생님';
+    }
+
+    if (candidate.department) {
+      return candidate.department;
+    }
+    return candidate.role === 'SUPER' ? '시스템 최고관리자' : '학교 관리자';
+  };
+
+  const resetToNameInput = () => {
+    setStep('name');
+    setCandidates([]);
+    setSelectedUser(null);
+    setPin('');
+    setShowPin(false);
+    setError('');
+    setNoticeMsg('');
+  };
+
+  const handleResolveQuery = async (params: { query?: string; userId?: string }) => {
+    if (submitting) return;
+    const currentGasUrl = getStoredGasUrl();
+    if (!currentGasUrl) {
+      setError('먼저 아래의 [GAS 연동 설정]에서 웹 앱 URL을 연결해 주세요.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError('');
+    setNoticeMsg('');
+    try {
+      const res = await resolveUserEntry(currentGasUrl, params);
+
+      if (res.status === 'authenticated' && res.token && res.user) {
+        saveLastLoginId(res.user.name || res.user.userId);
+        const cleared = { failCount: 0, lockedUntil: 0 };
+        setCooldown(cleared);
+        saveLoginCooldown(cleared);
+        onResolvedSession({
+          token: res.token,
+          user: res.user,
+          portalMode: 'school',
+        });
+        return;
+      }
+
+      if (res.status === 'multiple' && Array.isArray(res.candidates) && res.candidates.length > 0) {
+        setCandidates(res.candidates);
+        setStep('disambiguate');
+        return;
+      }
+
+      if (res.status === 'pin_required' && res.user) {
+        setSelectedUser({ ...res.user, hasPin: true });
+        setPin('');
+        setStep('pin');
+        return;
+      }
+
+      setError(
+        res.message ||
+          res.error ||
+          '등록된 교직원 명단에서 찾을 수 없습니다. 교육정보부에 문의해 주세요.',
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : '교직원 정보를 확인하는 중 오류가 발생했습니다.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleNameSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = nameInput.trim();
+    if (!cleanName) {
+      setError('선생님 성함을 입력해 주세요.');
+      return;
+    }
+    setDropdownOpen(false);
+    setHighlightedIndex(-1);
+    void handleResolveQuery({ query: cleanName });
+  };
+
+  const handleSelectSuggestion = (staff: PublicStaffEntry) => {
+    setNameInput(staff.name);
+    setDropdownOpen(false);
+    setHighlightedIndex(-1);
+    setError('');
+    void handleResolveQuery({ userId: staff.userId });
+  };
+
+  const handleNameInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!dropdownOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && suggestions.length > 0) {
+      e.preventDefault();
+      setDropdownOpen(true);
+      setHighlightedIndex(e.key === 'ArrowDown' ? 0 : suggestions.length - 1);
+      return;
+    }
+
+    if (!dropdownOpen || suggestions.length === 0) return;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setHighlightedIndex((prev) => (prev < suggestions.length - 1 ? prev + 1 : 0));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHighlightedIndex((prev) => (prev > 0 ? prev - 1 : suggestions.length - 1));
+    } else if (e.key === 'Enter') {
+      if (highlightedIndex >= 0 && suggestions[highlightedIndex]) {
+        e.preventDefault();
+        handleSelectSuggestion(suggestions[highlightedIndex].staff);
+      } else if (suggestions.length === 1) {
+        e.preventDefault();
+        handleSelectSuggestion(suggestions[0].staff);
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setDropdownOpen(false);
+      setHighlightedIndex(-1);
+    }
+  };
+
+  const renderHighlightedName = (
+    name: string,
+    range: { start: number; end: number } | null,
+  ) => {
+    if (!range) {
+      return <span className="font-bold text-white">{name}</span>;
+    }
+    return (
+      <span className="font-bold text-white">
+        {name.slice(0, range.start)}
+        <span className="font-extrabold text-amber-300 underline decoration-amber-400/60 underline-offset-2">
+          {name.slice(range.start, range.end)}
+        </span>
+        {name.slice(range.end)}
+      </span>
+    );
+  };
+
+  const handleCandidateSelect = (candidate: UserEntryCandidate) => {
+    void handleResolveQuery({ userId: candidate.userId });
+  };
+
+  const attemptPinVerify = async (pinToVerify: string) => {
+    if (submitting || isLockedOut || !selectedUser) return;
+
+    const currentGasUrl = getStoredGasUrl();
+    if (!currentGasUrl) {
+      setError('먼저 아래의 [GAS 연동 설정]에서 웹 앱 URL을 연결해 주세요.');
+      return;
+    }
+
+    if (!/^\d{4}$/.test(pinToVerify)) {
+      setError('개인 PIN 번호 4자리를 입력해 주세요.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError('');
+    setNoticeMsg('');
+    try {
+      const res = await loginUser(currentGasUrl, selectedUser.userId, pinToVerify);
+      if (res.ok && res.token && res.user) {
+        const cleared = { failCount: 0, lockedUntil: 0 };
+        setCooldown(cleared);
+        saveLoginCooldown(cleared);
+        saveLastLoginId(res.user.name || res.user.userId);
+        onResolvedSession({
+          token: res.token,
+          user: res.user,
+          portalMode: 'school',
+        });
+        return;
+      }
+
+      setPin('');
+      setError(res.error || 'PIN 번호가 올바르지 않습니다.');
+    } catch (err) {
+      setPin('');
+      if (err instanceof GasApiError && err.authFailed) {
+        const nextCount = cooldown.failCount + 1;
+        if (nextCount >= LOGIN_MAX_FAILURES) {
+          const lockedUntil = Date.now() + LOGIN_LOCKOUT_MS;
+          const nextState = { failCount: nextCount, lockedUntil };
+          setCooldown(nextState);
+          saveLoginCooldown(nextState);
+          setNowMs(Date.now());
+          setError('PIN 번호 5회 오류로 3분간 입력이 제한됩니다.');
+        } else {
+          const nextState = { failCount: nextCount, lockedUntil: 0 };
+          setCooldown(nextState);
+          saveLoginCooldown(nextState);
+          setError(
+            `PIN 번호가 올바르지 않습니다. (${nextCount}/${LOGIN_MAX_FAILURES}회 오류)`,
+          );
+        }
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : '인증 처리 중 오류가 발생했습니다.',
+        );
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePinChangeInput = (raw: string) => {
+    const digits = raw.replace(/\D/g, '').slice(0, 4);
+    setPin(digits);
+    if (error) setError('');
+    if (digits.length === 4 && !isLockedOut) {
+      void attemptPinVerify(digits);
+    }
+  };
+
+  const handlePinSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void attemptPinVerify(pin);
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#0B1120] text-slate-100 overflow-x-hidden">
+      <main className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-10">
+        <div className="w-full max-w-md flex flex-col items-center">
+          {/* 상단 브랜드 로고 */}
+          <div className="mb-7 flex flex-col items-center text-center">
+            <BrandLogo sizeClass="h-16 sm:h-20" />
+            <p className="mt-2.5 text-xs sm:text-sm font-medium text-slate-400 break-keep">
+              학교 전자칠판 실시간 알림 시스템
+            </p>
+          </div>
+
+          {/* 쌤PC 스타일 중앙 단일 진입 카드 */}
+          <section className="w-full rounded-2xl border border-slate-800 bg-slate-900/95 p-6 sm:p-8 shadow-2xl">
+            {step === 'name' && (
+              <form onSubmit={handleNameSubmit} className="space-y-5">
+                <div className="text-center space-y-2">
+                  <h1 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white break-keep">
+                    알림On 시작하기
+                  </h1>
+                  <p className="text-xs sm:text-sm leading-relaxed text-slate-300 break-keep [text-wrap:balance]">
+                    반갑습니다! 선생님 성함을 한 번만 입력하시면 담당 학급 또는 관리 화면으로 자동 연결됩니다.
+                  </p>
+                </div>
+
+                <div ref={autocompleteRef} className="relative">
+                  <label
+                    htmlFor="staff-start-name"
+                    className="mb-1.5 block text-xs font-semibold text-amber-200/95"
+                  >
+                    선생님 성함
+                  </label>
+                  <div className="relative">
+                    <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-amber-400" />
+                    <input
+                      id="staff-start-name"
+                      type="text"
+                      role="combobox"
+                      aria-expanded={dropdownOpen && suggestions.length > 0}
+                      aria-controls="staff-autocomplete-listbox"
+                      aria-autocomplete="list"
+                      aria-activedescendant={
+                        highlightedIndex >= 0 ? `staff-option-${highlightedIndex}` : undefined
+                      }
+                      value={nameInput}
+                      onFocus={() => {
+                        if (nameInput.trim()) setDropdownOpen(true);
+                      }}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNameInput(val);
+                        setDropdownOpen(Boolean(val.trim()));
+                        setHighlightedIndex(-1);
+                        if (error) setError('');
+                      }}
+                      onKeyDown={handleNameInputKeyDown}
+                      placeholder="성함, 초성(ㅎㄱㄷ), 반(3-1), 부서명 입력"
+                      autoFocus
+                      autoComplete="off"
+                      disabled={submitting}
+                      className="animate-glow-pulse w-full rounded-xl border border-amber-400/70 bg-slate-950/95 py-3.5 pl-10 pr-4 text-sm sm:text-base font-semibold text-white placeholder:font-normal placeholder:text-slate-400 shadow-[0_0_20px_rgba(251,191,36,0.28)] transition-all duration-200 focus:border-amber-400 focus:outline-none focus:ring-4 focus:ring-amber-400/25 focus:shadow-[0_0_28px_rgba(251,191,36,0.45)] disabled:opacity-60"
+                    />
+                  </div>
+
+                  {dropdownOpen && suggestions.length > 0 && (
+                    <div
+                      id="staff-autocomplete-listbox"
+                      role="listbox"
+                      aria-label="교직원 자동완성 추천 목록"
+                      className="absolute left-0 right-0 top-full z-30 mt-2 max-h-60 overflow-y-auto rounded-xl border border-amber-400/30 bg-slate-900/95 p-1.5 shadow-2xl backdrop-blur-md"
+                    >
+                      {suggestions.map((item, idx) => {
+                        const isHighlighted = idx === highlightedIndex;
+                        const isTeacher = item.staff.role === 'TEACHER';
+                        return (
+                          <button
+                            key={item.staff.userId}
+                            id={`staff-option-${idx}`}
+                            ref={(el) => {
+                              optionRefs.current[idx] = el;
+                            }}
+                            type="button"
+                            role="option"
+                            aria-selected={isHighlighted}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => handleSelectSuggestion(item.staff)}
+                            onMouseEnter={() => setHighlightedIndex(idx)}
+                            className={`flex w-full items-center justify-between gap-3 rounded-lg px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+                              isHighlighted
+                                ? 'bg-amber-400/15 ring-1 ring-amber-400/45'
+                                : 'hover:bg-slate-800/85'
+                            }`}
+                          >
+                            <span className="truncate text-sm">
+                              {renderHighlightedName(item.staff.name, item.nameMatchRange)}
+                            </span>
+                            <span
+                              className={`shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-0.5 text-xs font-semibold ${
+                                isTeacher
+                                  ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                                  : 'border-amber-400/35 bg-amber-400/15 text-amber-200'
+                              }`}
+                            >
+                              {item.badgeLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {error && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-rose-200 break-keep"
+                  >
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className={`inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3.5 text-sm sm:text-base font-bold transition-all duration-200 disabled:opacity-60 cursor-pointer ${
+                    nameInput.trim().length > 0
+                      ? 'border border-amber-300 bg-gradient-to-r from-amber-400 to-amber-500 text-[#0B1120] shadow-[0_0_22px_rgba(251,191,36,0.38)] hover:from-amber-300 hover:to-amber-400'
+                      : 'border border-slate-700 bg-slate-800/90 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  {submitting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>확인 중...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>시작하기</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
+
+            {step === 'disambiguate' && (
+              <div className="space-y-5">
+                <div className="text-center space-y-1.5">
+                  <h1 className="font-display text-xl font-extrabold text-white break-keep">
+                    선생님 계정 선택
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-300 break-keep [text-wrap:balance]">
+                    같은 성함의 교직원이 {candidates.length}명 등록되어 있습니다. 본인 소속을 선택해 주세요.
+                  </p>
+                </div>
+
+                <div className="space-y-2.5">
+                  {candidates.map((candidate) => {
+                    const isTeacher = candidate.role === 'TEACHER';
+                    return (
+                      <button
+                        key={candidate.userId}
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => handleCandidateSelect(candidate)}
+                        className="group flex w-full items-center justify-between gap-3 rounded-xl border border-slate-700/90 bg-slate-950/80 px-4 py-3.5 text-left hover:border-sky-400/70 hover:bg-slate-800/90 disabled:opacity-60 transition-all cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                              isTeacher
+                                ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
+                                : 'bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30'
+                            }`}
+                          >
+                            {isTeacher ? (
+                              <GraduationCap className="h-5 w-5" />
+                            ) : (
+                              <Building2 className="h-5 w-5" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-bold text-white">
+                              {candidate.name} · {formatCandidateSubtitle(candidate)}
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-slate-400">
+                              {isTeacher ? '우리 반 알림판으로 이동' : '관리자 대시보드 (PIN 확인)'}
+                            </p>
+                          </div>
+                        </div>
+                        {submitting ? (
+                          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-slate-400" />
+                        ) : (
+                          <ArrowRight className="h-4 w-4 shrink-0 text-slate-500 group-hover:text-sky-300 transition-colors" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {error && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200 break-keep"
+                  >
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={resetToNameInput}
+                  disabled={submitting}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-950/60 py-2.5 text-xs font-semibold text-slate-400 hover:bg-slate-800 hover:text-slate-200 transition-colors cursor-pointer"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  성함 다시 입력하기
+                </button>
+              </div>
+            )}
+
+            {step === 'pin' && selectedUser && (
+              <form onSubmit={handlePinSubmit} className="space-y-5">
+                <div className="text-center space-y-2">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#14325C] text-amber-300 ring-1 ring-amber-400/35">
+                    <Lock className="h-5 w-5" />
+                  </div>
+                  <h1 className="font-display text-xl font-extrabold text-white break-keep">
+                    {selectedUser.name} 선생님 관리자 확인
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-300 break-keep [text-wrap:balance]">
+                    {selectedUser.department
+                      ? `${selectedUser.department} 관리자 화면 진입을 위해 개인 PIN 4자리를 입력해 주세요.`
+                      : '관리자 화면 진입을 위해 개인 PIN 4자리를 입력해 주세요.'}
+                  </p>
+                </div>
+
+                {isLockedOut && (
+                  <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-200 break-keep">
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <div>
+                      <p className="font-bold text-rose-100">
+                        PIN 오류 5회 초과로 입력이 잠겼습니다.
+                      </p>
+                      <p className="mt-0.5 font-mono-tabular text-rose-300">
+                        남은 대기 시간: {formatRemainingTime(remainingMs)}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="staff-start-pin"
+                    className="mb-1.5 block text-xs font-semibold text-slate-300"
+                  >
+                    개인 PIN 번호 (4자리)
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                    <input
+                      id="staff-start-pin"
+                      type={showPin ? 'text' : 'password'}
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={pin}
+                      onChange={(e) => handlePinChangeInput(e.target.value)}
+                      placeholder="••••"
+                      autoFocus
+                      autoComplete="off"
+                      disabled={submitting || isLockedOut}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950/90 py-3 pl-10 pr-11 font-mono-tabular text-center text-lg font-bold tracking-[0.45em] text-white placeholder:tracking-normal placeholder:text-slate-600 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25 disabled:opacity-60"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPin((v) => !v)}
+                      aria-label={showPin ? 'PIN 숨기기' : 'PIN 보기'}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:text-slate-200 cursor-pointer"
+                    >
+                      {showPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {noticeMsg && (
+                  <div className="flex items-start gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200 break-keep">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                    <span>{noticeMsg}</span>
+                  </div>
+                )}
+
+                {error && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200 break-keep"
+                  >
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting || isLockedOut}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-3 text-sm font-bold text-white shadow-lg shadow-sky-950/50 hover:bg-sky-500 disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {submitting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>확인 중...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>확인하고 시작하기</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </>
+                  )}
+                </button>
+
+                <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={resetToNameInput}
+                    disabled={submitting}
+                    className="inline-flex items-center gap-1 font-medium text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    성함 다시 입력
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsChangePinOpen(true)}
+                    disabled={submitting}
+                    className="inline-flex items-center gap-1 font-medium text-amber-300/90 hover:text-amber-200 transition-colors cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    개인 PIN 번호 변경
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
+
+          {/* 하단 보조 버튼: 앱 설치 (PC/모바일) + GAS 연동 설정(미연동 시) */}
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            <PWAInstallButton variant="dark" />
+            {!gasUrl && (
+              <button
+                type="button"
+                onClick={onOpenGasSettings}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs font-semibold text-amber-300 hover:bg-amber-500/20 transition-colors cursor-pointer"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                GAS 연동 설정
+              </button>
+            )}
+          </div>
+        </div>
+      </main>
+
+      <Footer variant="dark" onOpenSuperLogin={onOpenSuperLogin} />
+
+      <ChangePinModal
+        isOpen={isChangePinOpen}
+        onClose={() => setIsChangePinOpen(false)}
+        userName={selectedUser?.name}
+        defaultIdentifier={selectedUser?.userId || ''}
+        onSuccess={() => {
+          setIsChangePinOpen(false);
+          setPin('');
+          setError('');
+          setNoticeMsg('PIN 번호가 변경되었습니다. 새 PIN 4자리를 입력해 주세요.');
+        }}
+      />
+    </div>
+  );
+};
