@@ -485,10 +485,12 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
             <button
               type="button"
               onClick={() => setIsChangePinOpen(true)}
+              aria-label="PIN 변경"
+              title="PIN 변경"
               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-[#14325C] transition-colors cursor-pointer whitespace-nowrap"
             >
               <KeyRound className="h-3.5 w-3.5 text-amber-500" />
-              <span className="hidden sm:inline">PIN 변경</span>
+              <span>PIN 변경</span>
             </button>
             <button
               type="button"

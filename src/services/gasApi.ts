@@ -190,6 +190,16 @@ export async function loginUser(
   });
 }
 
+export async function verifyClassSetupPin(
+  gasUrl: string,
+  pin: string,
+): Promise<{ ok: boolean; authFailed?: boolean; error?: string }> {
+  return postJsonGas<{ ok: boolean; authFailed?: boolean; error?: string }>(gasUrl, {
+    action: 'verifyClassSetupPin',
+    pin: pin.trim(),
+  });
+}
+
 export async function logoutUser(gasUrl: string, authToken: string): Promise<void> {
   try {
     await postJsonGas<{ ok: boolean }>(gasUrl, {

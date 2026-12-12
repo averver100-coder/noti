@@ -14,6 +14,7 @@ import {
   Lock,
   ShieldAlert,
   User,
+  X,
 } from 'lucide-react';
 import {
   LOGIN_LOCKOUT_MS,
@@ -65,6 +66,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
   const [nameInput, setNameInput] = useState('');
   const [candidates, setCandidates] = useState<UserEntryCandidate[]>([]);
   const [selectedUser, setSelectedUser] = useState<UserEntryCandidate | null>(null);
+  const [teacherPinModalOpen, setTeacherPinModalOpen] = useState(false);
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [isChangePinOpen, setIsChangePinOpen] = useState(false);
@@ -192,11 +194,33 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
     setStep('name');
     setCandidates([]);
     setSelectedUser(null);
+    setTeacherPinModalOpen(false);
     setPin('');
     setShowPin(false);
     setError('');
     setNoticeMsg('');
   };
+
+  const closeTeacherPinModal = () => {
+    if (submitting) return;
+    setTeacherPinModalOpen(false);
+    setSelectedUser(null);
+    setPin('');
+    setShowPin(false);
+    setError('');
+    setNoticeMsg('');
+  };
+
+  useEffect(() => {
+    if (!teacherPinModalOpen || isChangePinOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        closeTeacherPinModal();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [teacherPinModalOpen, isChangePinOpen, submitting]);
 
   const handleResolveQuery = async (params: { query?: string; userId?: string }) => {
     if (submitting) return;
@@ -234,7 +258,13 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
       if (res.status === 'pin_required' && res.user) {
         setSelectedUser({ ...res.user, hasPin: true });
         setPin('');
-        setStep('pin');
+        setShowPin(false);
+        if (res.user.role === 'TEACHER') {
+          setTeacherPinModalOpen(true);
+        } else {
+          setTeacherPinModalOpen(false);
+          setStep('pin');
+        }
         return;
       }
 
@@ -593,7 +623,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                               {candidate.name} · {formatCandidateSubtitle(candidate)}
                             </p>
                             <p className="mt-0.5 text-[11px] text-slate-400">
-                              {isTeacher ? '우리 반 알림판으로 이동' : '관리자 대시보드 (PIN 확인)'}
+                              {isTeacher ? '우리 반 알림판 (PIN 확인)' : '관리자 대시보드 (PIN 확인)'}
                             </p>
                           </div>
                         </div>
@@ -769,6 +799,161 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
       </main>
 
       <Footer variant="dark" onOpenSuperLogin={onOpenSuperLogin} />
+
+      {/* 담임선생님(TEACHER) 최초 기기 등록 4자리 PIN 확인 모달 */}
+      {teacherPinModalOpen && selectedUser && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="teacher-pin-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeTeacherPinModal();
+          }}
+        >
+          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-700/90 bg-slate-900 text-slate-100 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 bg-[#14325C] px-5 py-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/35">
+                  <GraduationCap className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <h2
+                    id="teacher-pin-modal-title"
+                    className="truncate font-display text-base font-bold text-white"
+                  >
+                    {selectedUser.name} 선생님 본인 확인
+                  </h2>
+                  <p className="truncate text-[11px] font-medium text-emerald-200">
+                    {formatCandidateSubtitle(selectedUser)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={closeTeacherPinModal}
+                aria-label="닫기"
+                className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-40 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handlePinSubmit} className="p-5 sm:p-6 space-y-4">
+              <p className="text-xs sm:text-sm leading-relaxed text-slate-300 break-keep">
+                최초 기기 등록 시 사칭 방지를 위해 개인 <strong className="text-white">PIN 4자리</strong> 확인이 필요합니다. 한 번 인증하면 이 기기에서는 다음부터 바로 우리 반 알림판으로 연결됩니다.
+              </p>
+
+              {isLockedOut && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-200 break-keep"
+                >
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <div>
+                    <p className="font-bold text-rose-100">
+                      PIN 오류 5회 초과로 입력이 잠겼습니다.
+                    </p>
+                    <p className="mt-0.5 font-mono-tabular text-rose-300">
+                      남은 대기 시간: {formatRemainingTime(remainingMs)}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="teacher-modal-pin-input"
+                  className="mb-1.5 block text-xs font-semibold text-slate-300"
+                >
+                  개인 PIN 번호 (4자리)
+                </label>
+                <div className="relative">
+                  <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                  <input
+                    id="teacher-modal-pin-input"
+                    type={showPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={4}
+                    value={pin}
+                    onChange={(e) => handlePinChangeInput(e.target.value)}
+                    placeholder="••••"
+                    autoFocus
+                    autoComplete="off"
+                    disabled={submitting || isLockedOut}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950/90 py-3 pl-10 pr-11 font-mono-tabular text-center text-lg font-bold tracking-[0.45em] text-white placeholder:tracking-normal placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:opacity-60"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPin((v) => !v)}
+                    aria-label={showPin ? 'PIN 숨기기' : 'PIN 보기'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:text-slate-200 cursor-pointer"
+                  >
+                    {showPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {noticeMsg && (
+                <div className="flex items-start gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200 break-keep">
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                  <span>{noticeMsg}</span>
+                </div>
+              )}
+
+              {error && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200 break-keep"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting || isLockedOut}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white shadow-lg shadow-emerald-950/40 hover:bg-emerald-500 disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>PIN 확인 중...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>확인하고 우리 반 알림판 열기</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </>
+                )}
+              </button>
+
+              <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                <button
+                  type="button"
+                  onClick={closeTeacherPinModal}
+                  disabled={submitting}
+                  className="inline-flex items-center gap-1 font-medium text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                >
+                  닫기
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsChangePinOpen(true)}
+                  disabled={submitting}
+                  className="inline-flex items-center gap-1 font-medium text-amber-300/90 hover:text-amber-200 transition-colors cursor-pointer"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  개인 PIN 번호 변경
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <ChangePinModal
         isOpen={isChangePinOpen}

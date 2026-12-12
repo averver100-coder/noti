@@ -1,22 +1,32 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
   Link2,
   Loader2,
   Lock,
   Monitor,
   RefreshCw,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   X,
 } from 'lucide-react';
 import {
+  LOGIN_LOCKOUT_MS,
+  LOGIN_MAX_FAILURES,
   getStoredGasUrl,
   loadCachedPublicRooms,
+  loadLoginCooldown,
   saveCachedPublicRooms,
+  saveLoginCooldown,
 } from '../../constants/config';
-import { fetchPublicRooms } from '../../services/gasApi';
+import { GasApiError, fetchPublicRooms, verifyClassSetupPin } from '../../services/gasApi';
 import type { PublicRoom } from '../../types';
 import {
   type BoardGroupId,
@@ -48,6 +58,13 @@ const FILTER_CHIPS: { id: FilterGroup; label: string }[] = [
   { id: 'special', label: '특별실' },
 ];
 
+function formatRemainingTime(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+}
+
 export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
   gasUrlVersion,
   onSelectFixedRoom,
@@ -57,6 +74,17 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
 }) => {
   const gasUrl = getStoredGasUrl();
 
+  const [isSetupVerified, setIsSetupVerified] = useState<boolean>(false);
+  const [setupPin, setSetupPin] = useState<string>('');
+  const [showSetupPin, setShowSetupPin] = useState<boolean>(false);
+  const [verifyingPin, setVerifyingPin] = useState<boolean>(false);
+  const [pinError, setPinError] = useState<string>('');
+  const [cooldown, setCooldown] = useState(() => loadLoginCooldown());
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const isLockedOut = cooldown.lockedUntil > nowMs;
+  const remainingMs = Math.max(0, cooldown.lockedUntil - nowMs);
+
   const [rooms, setRooms] = useState<PublicRoom[]>(() => loadCachedPublicRooms());
   const [loading, setLoading] = useState<boolean>(Boolean(gasUrl));
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -64,6 +92,92 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
   const [activeGroup, setActiveGroup] = useState<FilterGroup>('ALL');
   const [manualRoomInput, setManualRoomInput] = useState<string>('');
   const [pendingRoom, setPendingRoom] = useState<PublicRoom | null>(null);
+
+  useEffect(() => {
+    if (cooldown.lockedUntil <= 0) return;
+    const timer = window.setInterval(() => {
+      const current = Date.now();
+      setNowMs(current);
+      if (current >= cooldown.lockedUntil) {
+        const cleared = { failCount: 0, lockedUntil: 0 };
+        setCooldown(cleared);
+        saveLoginCooldown(cleared);
+        setPinError('');
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldown.lockedUntil]);
+
+  const attemptVerifySetupPin = async (pinToVerify: string) => {
+    if (verifyingPin || isLockedOut) return;
+
+    const currentUrl = getStoredGasUrl();
+    if (!currentUrl) {
+      setPinError('먼저 Google Apps Script 웹 앱 URL을 연결해 주세요.');
+      return;
+    }
+
+    if (!/^\d{4}$/.test(pinToVerify)) {
+      setPinError('교직원 PIN 번호 4자리를 입력해 주세요.');
+      return;
+    }
+
+    setVerifyingPin(true);
+    setPinError('');
+    try {
+      const res = await verifyClassSetupPin(currentUrl, pinToVerify);
+      if (res.ok) {
+        const cleared = { failCount: 0, lockedUntil: 0 };
+        setCooldown(cleared);
+        saveLoginCooldown(cleared);
+        setSetupPin('');
+        setIsSetupVerified(true);
+        return;
+      }
+      setSetupPin('');
+      setPinError(res.error || '교직원 PIN 번호가 일치하지 않습니다.');
+    } catch (err) {
+      setSetupPin('');
+      if (err instanceof GasApiError && err.authFailed) {
+        const nextFail = cooldown.failCount + 1;
+        if (nextFail >= LOGIN_MAX_FAILURES) {
+          const lockedUntil = Date.now() + LOGIN_LOCKOUT_MS;
+          const nextState = { failCount: nextFail, lockedUntil };
+          setCooldown(nextState);
+          saveLoginCooldown(nextState);
+          setNowMs(Date.now());
+          setPinError('PIN 번호 5회 연속 오류로 3분간 입력이 잠금되었습니다.');
+        } else {
+          const nextState = { failCount: nextFail, lockedUntil: 0 };
+          setCooldown(nextState);
+          saveLoginCooldown(nextState);
+          setPinError(
+            `${err.message} (실패 ${nextFail}/${LOGIN_MAX_FAILURES}회 · 5회 실패 시 3분 잠금)`,
+          );
+        }
+      } else {
+        setPinError(
+          err instanceof Error ? err.message : 'PIN 인증 확인 중 오류가 발생했습니다.',
+        );
+      }
+    } finally {
+      setVerifyingPin(false);
+    }
+  };
+
+  const handleSetupPinInputChange = (raw: string) => {
+    const digits = raw.replace(/\D/g, '').slice(0, 4);
+    setSetupPin(digits);
+    if (pinError) setPinError('');
+    if (digits.length === 4 && !isLockedOut && getStoredGasUrl()) {
+      void attemptVerifySetupPin(digits);
+    }
+  };
+
+  const handleSetupPinSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void attemptVerifySetupPin(setupPin);
+  };
 
   const loadRooms = useCallback(async () => {
     const currentUrl = getStoredGasUrl();
@@ -94,8 +208,9 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!isSetupVerified) return;
     void loadRooms();
-  }, [loadRooms, gasUrlVersion]);
+  }, [isSetupVerified, loadRooms, gasUrlVersion]);
 
   useEffect(() => {
     if (!pendingRoom) return;
@@ -191,48 +306,187 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
         </div>
       </header>
 
-      {/* 중앙 교실 선택 영역 */}
-      <main className="flex-1 px-4 sm:px-8 py-6 sm:py-8 mx-auto w-full max-w-6xl flex flex-col gap-6">
-        {/* 메인 교실 선택 카드 */}
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/95 p-5 sm:p-7 shadow-2xl space-y-5">
-          {/* 상단 안내 문구 + 새로고침 */}
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-800 pb-5">
-            <div className="flex items-start gap-3.5">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#14325C] text-amber-300 ring-1 ring-amber-400/35">
-                <Monitor className="h-5 w-5" />
+      {/* 중앙 영역: 미인증 시 교직원 PIN 인증 화면, 인증 후 교실 선택 그리드 */}
+      {!isSetupVerified ? (
+        <main className="flex-1 flex items-center justify-center px-4 sm:px-6 py-8">
+          <section className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/95 p-6 sm:p-7 shadow-2xl space-y-5">
+            <div className="flex flex-col items-center text-center space-y-2.5 border-b border-slate-800 pb-5">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#14325C] text-amber-300 ring-1 ring-amber-400/35">
+                <ShieldCheck className="h-6 w-6" />
               </div>
-              <div>
-                <h2 className="font-display text-lg sm:text-xl font-bold text-white">
-                  이 기기가 설치된 교실을 선택해 주세요
-                </h2>
-                <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-slate-300">
-                  이 전자칠판(또는 태블릿)이 설치된 학년반 또는 특별실을 선택해 주세요. 한 번 지정하면 다음 접속부터 자동으로 해당 교실 알림판이 열립니다.
-                </p>
-              </div>
+              <span className="inline-flex items-center rounded-md border border-sky-500/40 bg-sky-500/10 px-2.5 py-0.5 text-[11px] font-bold text-sky-300">
+                /class · 미등록 교실 단말기 보호
+              </span>
+              <h2 className="font-display text-lg sm:text-xl font-extrabold text-white break-keep">
+                교실 기기 초기 세팅 인증 (교직원 PIN 4자리)
+              </h2>
+              <p className="text-xs sm:text-sm leading-relaxed text-slate-300 break-keep [text-wrap:balance]">
+                학생이나 외부인의 임의 교실 설정을 막기 위해 교직원 확인이 필요합니다. 등록된 교직원의 개인 PIN 4자리를 입력해 주세요.
+              </p>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {gasUrl && (
+            {!gasUrl && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-200 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <div>
+                    <p className="font-bold text-amber-100">
+                      Google Apps Script 서버 주소가 아직 연결되지 않았습니다.
+                    </p>
+                    <p className="mt-0.5 text-amber-300/90">
+                      먼저 GAS 웹 앱 URL을 연결한 뒤 교직원 PIN 4자리로 교실 세팅을 진행하세요.
+                    </p>
+                  </div>
+                </div>
                 <button
                   type="button"
-                  disabled={loading}
-                  onClick={() => void loadRooms()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                  onClick={onOpenGasSettings}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 transition-colors cursor-pointer"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-                  교실 목록 새로고침
+                  <Link2 className="h-3.5 w-3.5" />
+                  GAS URL 연결하기
                 </button>
+              </div>
+            )}
+
+            {isLockedOut && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-xl border border-rose-500/50 bg-rose-500/15 p-3.5 text-xs text-rose-200 break-keep"
+              >
+                <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+                <div>
+                  <p className="font-bold text-rose-100">
+                    PIN 번호 5회 연속 실패로 입력이 일시 잠금되었습니다.
+                  </p>
+                  <p className="mt-0.5 font-mono-tabular text-rose-300">
+                    남은 대기 시간: <strong>{formatRemainingTime(remainingMs)}</strong>
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleSetupPinSubmit} className="space-y-4">
+              <div>
+                <label
+                  htmlFor="class-setup-pin-input"
+                  className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-300"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+                  교직원 PIN 4자리
+                </label>
+                <div className="relative">
+                  <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                  <input
+                    id="class-setup-pin-input"
+                    type={showSetupPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={4}
+                    autoComplete="off"
+                    autoFocus
+                    disabled={verifyingPin || isLockedOut || !gasUrl}
+                    value={setupPin}
+                    onChange={(e) => handleSetupPinInputChange(e.target.value)}
+                    placeholder="••••"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950/90 py-3.5 pl-10 pr-11 text-center font-mono-tabular text-lg font-bold tracking-[0.45em] text-white placeholder:tracking-normal placeholder:text-slate-600 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25 disabled:opacity-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSetupPin((prev) => !prev)}
+                    aria-label={showSetupPin ? 'PIN 숨기기' : 'PIN 보기'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200 cursor-pointer"
+                  >
+                    {showSetupPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {pinError && !isLockedOut && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-rose-200 break-keep"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <span>{pinError}</span>
+                </div>
               )}
+
+              <button
+                type="submit"
+                disabled={verifyingPin || isLockedOut || !gasUrl}
+                className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 text-sm font-bold text-white shadow-lg shadow-sky-950/50 hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                {verifyingPin ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>교직원 PIN 확인 중...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>인증하고 교실 선택하기</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </>
+                )}
+              </button>
+            </form>
+
+            <div className="flex items-center justify-between gap-2 border-t border-slate-800 pt-3.5 text-[11px] text-slate-400">
+              <span>이미 교실이 지정된 기기는 PIN 없이 자동 실행됩니다.</span>
               <button
                 type="button"
                 onClick={onOpenGasSettings}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-950/70 px-3 py-2 text-xs font-medium text-slate-400 hover:bg-slate-800 hover:text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1 font-semibold text-slate-300 hover:text-white whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Link2 className="h-3.5 w-3.5" />
                 GAS 설정
               </button>
             </div>
-          </div>
+          </section>
+        </main>
+      ) : (
+        /* 중앙 교실 선택 영역 */
+        <main className="flex-1 px-4 sm:px-8 py-6 sm:py-8 mx-auto w-full max-w-6xl flex flex-col gap-6">
+          {/* 메인 교실 선택 카드 */}
+          <section className="rounded-2xl border border-slate-800 bg-slate-900/95 p-5 sm:p-7 shadow-2xl space-y-5">
+            {/* 상단 안내 문구 + 새로고침 */}
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-800 pb-5">
+              <div className="flex items-start gap-3.5">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#14325C] text-amber-300 ring-1 ring-amber-400/35">
+                  <Monitor className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+                    이 기기가 설치된 교실을 선택해 주세요
+                  </h2>
+                  <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-slate-300">
+                    이 전자칠판(또는 태블릿)이 설치된 학년반 또는 특별실을 선택해 주세요. 한 번 지정하면 다음 접속부터 자동으로 해당 교실 알림판이 열립니다.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {gasUrl && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void loadRooms()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+                    교실 목록 새로고침
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenGasSettings}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-950/70 px-3 py-2 text-xs font-medium text-slate-400 hover:bg-slate-800 hover:text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  GAS 설정
+                </button>
+              </div>
+            </div>
 
           {/* GAS 미연동 안내 배너 */}
           {!gasUrl && (
@@ -458,6 +712,7 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
           <PWAInstallButton variant="dark" />
         </section>
       </main>
+      )}
 
       <Footer variant="dark" onOpenSuperLogin={onOpenSuperLogin} />
 

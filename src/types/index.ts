@@ -7,6 +7,7 @@ export interface AuthUser {
   name: string;
   department: string;
   role: UserRole;
+  target?: string;
   assignedRooms: string[];
   assignedRoomsRaw?: string;
   active: boolean;

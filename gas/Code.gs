@@ -660,11 +660,20 @@ function readUsers_(ss) {
 }
 
 function sanitizeUser_(u) {
+  const cleanRooms =
+    u.assignedRoomsRaw && u.assignedRoomsRaw.toUpperCase() !== 'ALL'
+      ? u.assignedRoomsRaw
+      : '';
+  const target =
+    u.role === 'TEACHER'
+      ? (cleanRooms || u.department || '')
+      : (u.department || cleanRooms || '');
   return {
     userId: u.userId,
     name: u.name,
     department: u.department,
     role: u.role,
+    target: target,
     assignedRooms: u.assignedRooms,
     assignedRoomsRaw: u.assignedRoomsRaw,
     active: u.active
@@ -1419,28 +1428,56 @@ function doPost(e) {
       }
 
       const target = matches[0];
-      const requiresPin = (target.role === 'ADMIN' || target.role === 'SUPER') && Boolean(target.pin && target.pin.length > 0);
-      if (requiresPin) {
-        const safeUser = sanitizeUser_(target);
-        safeUser.hasPin = true;
-        return jsonOutput_({
-          ok: true,
-          status: 'pin_required',
-          user: safeUser
-        });
-      }
-
-      const token = createSession_(target);
+      const safeUser = sanitizeUser_(target);
+      safeUser.hasPin = true;
       return jsonOutput_({
         ok: true,
-        status: 'authenticated',
-        token: token,
-        user: sanitizeUser_(target)
+        status: 'pin_required',
+        user: safeUser
       });
     }
 
-    // 0) 교직원 로그인 인증
-    if (action === 'login') {
+    // 0-0-1) /class 교실 전자칠판·교탁 PC 초기 세팅 시 교직원 4자리 PIN 검증
+    if (action === 'verifyClassSetupPin') {
+      const pin = normalizeText_(payload.pin);
+
+      if (!/^\d{4}$/.test(pin)) {
+        return jsonOutput_({
+          ok: false,
+          authFailed: true,
+          error: '교직원 PIN 번호 4자리를 입력해 주세요.'
+        });
+      }
+
+      const users = readUsers_(ss);
+      let matched = null;
+      for (let i = 0; i < users.length; i++) {
+        const u = users[i];
+        if (!u.active) continue;
+        if (u.role !== 'TEACHER' && u.role !== 'ADMIN' && u.role !== 'SUPER') continue;
+        const effectivePin = u.pin || '2026';
+        if (effectivePin === pin) {
+          matched = u;
+          break;
+        }
+      }
+
+      if (!matched) {
+        return jsonOutput_({
+          ok: false,
+          authFailed: true,
+          error: '일치하는 교직원 PIN 번호를 찾을 수 없습니다. 교직원 PIN 4자리를 확인해 주세요.'
+        });
+      }
+
+      return jsonOutput_({
+        ok: true
+      });
+    }
+
+    // 0) 교직원 로그인 및 PIN 검증 (login / verifyPin / loginByPin)
+    if (action === 'login' || action === 'verifyPin' || action === 'loginByPin') {
+      const cleanUserId = normalizeText_(payload.userId);
       const identifier = normalizeText_(payload.identifier || payload.userId || payload.name);
       const pin = normalizeText_(payload.pin);
 
@@ -1450,12 +1487,26 @@ function doPost(e) {
 
       const users = readUsers_(ss);
       let found = null;
-      for (let i = 0; i < users.length; i++) {
-        const u = users[i];
-        if (!u.active) continue;
-        if ((u.userId === identifier || u.name === identifier) && u.pin === pin) {
-          found = u;
-          break;
+      if (cleanUserId) {
+        for (let i = 0; i < users.length; i++) {
+          const u = users[i];
+          if (!u.active) continue;
+          const effectivePin = u.pin || '2026';
+          if (u.userId === cleanUserId && effectivePin === pin) {
+            found = u;
+            break;
+          }
+        }
+      }
+      if (!found) {
+        for (let i = 0; i < users.length; i++) {
+          const u = users[i];
+          if (!u.active) continue;
+          const effectivePin = u.pin || '2026';
+          if ((u.userId === identifier || u.name === identifier) && effectivePin === pin) {
+            found = u;
+            break;
+          }
         }
       }
 
@@ -1548,7 +1599,7 @@ function doPost(e) {
         if (!tokenAuth.ok) {
           return jsonOutput_({ ok: false, authRequired: true, error: tokenAuth.error });
         }
-        if (currentPin !== tokenAuth.user.pin) {
+        if (currentPin !== (tokenAuth.user.pin || '2026')) {
           return jsonOutput_({ ok: false, error: '현재 PIN 번호가 일치하지 않습니다.' });
         }
         targetUser = tokenAuth.user;
@@ -1561,7 +1612,7 @@ function doPost(e) {
         for (let i = 0; i < users.length; i++) {
           const u = users[i];
           if (!u.active) continue;
-          if ((u.userId === identifier || u.name === identifier) && u.pin === currentPin) {
+          if ((u.userId === identifier || u.name === identifier) && (u.pin || '2026') === currentPin) {
             targetUser = u;
             break;
           }
