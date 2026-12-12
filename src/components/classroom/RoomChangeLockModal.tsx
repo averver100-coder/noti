@@ -29,12 +29,19 @@ export const RoomChangeLockModal: React.FC<RoomChangeLockModalProps> = ({
   const gasUrl = getStoredGasUrl();
   const [mode, setMode] = useState<'hold' | 'pin'>('hold');
 
-  // 3초 길게 누르기 상태
+  // 3초 길게 누르기 상태 (폴링/시계 리렌더링과 무관한 useRef 기반 고정밀 타이머)
   const [holdProgress, setHoldProgress] = useState<number>(0);
   const [isHolding, setIsHolding] = useState<boolean>(false);
-  const holdStartRef = useRef<number | null>(null);
-  const rafRef = useRef<number | null>(null);
+  const startTimeRef = useRef<number | null>(null);
+  const rafIdRef = useRef<number | null>(null);
   const unlockedRef = useRef<boolean>(false);
+  const activePointerIdRef = useRef<number | null>(null);
+  const holdButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  const onCloseRef = useRef(onClose);
+  const onConfirmResetRef = useRef(onConfirmReset);
+  onCloseRef.current = onClose;
+  onConfirmResetRef.current = onConfirmReset;
 
   // 교직원 PIN 인증 상태
   const [identifier, setIdentifier] = useState<string>(() => getStoredLastLoginId());
@@ -42,17 +49,33 @@ export const RoomChangeLockModal: React.FC<RoomChangeLockModalProps> = ({
   const [verifying, setVerifying] = useState<boolean>(false);
   const [pinError, setPinError] = useState<string>('');
 
-  const cancelHold = useCallback(() => {
-    if (rafRef.current !== null) {
-      window.cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
+  const releaseActivePointerCapture = useCallback(() => {
+    const btn = holdButtonRef.current;
+    const pointerId = activePointerIdRef.current;
+    if (btn && pointerId !== null) {
+      try {
+        if (btn.hasPointerCapture(pointerId)) {
+          btn.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // 포인터가 이미 해제된 경우 무시
+      }
     }
-    holdStartRef.current = null;
+    activePointerIdRef.current = null;
+  }, []);
+
+  const cancelHold = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    startTimeRef.current = null;
+    releaseActivePointerCapture();
     setIsHolding(false);
     if (!unlockedRef.current) {
       setHoldProgress(0);
     }
-  }, []);
+  }, [releaseActivePointerCapture]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -67,7 +90,7 @@ export const RoomChangeLockModal: React.FC<RoomChangeLockModalProps> = ({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
       }
     };
     document.addEventListener('keydown', handleKeyDown);
@@ -75,37 +98,42 @@ export const RoomChangeLockModal: React.FC<RoomChangeLockModalProps> = ({
       document.removeEventListener('keydown', handleKeyDown);
       cancelHold();
     };
-  }, [isOpen, onClose, cancelHold]);
+  }, [isOpen, cancelHold]);
 
   if (!isOpen) return null;
 
   const startHold = () => {
     if (unlockedRef.current) return;
-    cancelHold();
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    startTimeRef.current = performance.now();
     setIsHolding(true);
-    holdStartRef.current = performance.now();
 
     const step = (now: number) => {
-      if (holdStartRef.current === null) return;
-      const elapsed = now - holdStartRef.current;
-      const ratio = Math.min(1, elapsed / HOLD_DURATION_MS);
+      if (startTimeRef.current === null || unlockedRef.current) return;
+      const elapsed = now - startTimeRef.current;
+      const ratio = Math.min(1, Math.max(0, elapsed / HOLD_DURATION_MS));
       setHoldProgress(ratio);
 
       if (ratio >= 1) {
         unlockedRef.current = true;
+        startTimeRef.current = null;
+        rafIdRef.current = null;
+        releaseActivePointerCapture();
         setIsHolding(false);
-        holdStartRef.current = null;
-        rafRef.current = null;
-        onConfirmReset();
+        onConfirmResetRef.current();
         return;
       }
-      rafRef.current = window.requestAnimationFrame(step);
+      rafIdRef.current = window.requestAnimationFrame(step);
     };
 
-    rafRef.current = window.requestAnimationFrame(step);
+    rafIdRef.current = window.requestAnimationFrame(step);
   };
 
-  const remainingSeconds = Math.max(0, ((1 - holdProgress) * HOLD_DURATION_MS) / 1000);
+  const progressPercent = Math.min(100, Math.max(0, holdProgress * 100));
+  const elapsedSeconds = Math.min(HOLD_DURATION_MS / 1000, holdProgress * (HOLD_DURATION_MS / 1000));
 
   const handlePinUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -213,39 +241,92 @@ export const RoomChangeLockModal: React.FC<RoomChangeLockModalProps> = ({
           {mode === 'hold' ? (
             <div className="space-y-3">
               <button
+                ref={holdButtonRef}
                 type="button"
+                draggable={false}
                 onPointerDown={(e) => {
+                  if (e.pointerType === 'mouse' && e.button !== 0) return;
                   e.preventDefault();
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    activePointerIdRef.current = e.pointerId;
+                  } catch {
+                    // pointer capture 미지원 환경 무시
+                  }
                   startHold();
                 }}
-                onPointerUp={cancelHold}
-                onPointerLeave={cancelHold}
-                onPointerCancel={cancelHold}
+                onPointerUp={(e) => {
+                  try {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                  } catch {
+                    // ignore
+                  }
+                  activePointerIdRef.current = null;
+                  cancelHold();
+                }}
+                onPointerCancel={(e) => {
+                  try {
+                    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    }
+                  } catch {
+                    // ignore
+                  }
+                  activePointerIdRef.current = null;
+                  cancelHold();
+                }}
+                onDragStart={(e) => e.preventDefault()}
+                onKeyDown={(e) => {
+                  if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+                    e.preventDefault();
+                    startHold();
+                  }
+                }}
+                onKeyUp={(e) => {
+                  if (e.key === ' ' || e.key === 'Enter') {
+                    e.preventDefault();
+                    cancelHold();
+                  }
+                }}
                 onContextMenu={(e) => e.preventDefault()}
+                aria-label="3초간 길게 눌러 고정 교실 변경"
                 className="relative w-full overflow-hidden rounded-xl border border-amber-400/60 bg-slate-950 py-5 px-4 text-center select-none touch-none cursor-pointer transition-colors hover:border-amber-300"
               >
-                {/* 진행 바 배경 */}
+                {/* 좌측 → 우측 실시간 진행률 배경 채움 */}
                 <div
-                  className="pointer-events-none absolute inset-y-0 left-0 bg-gradient-to-r from-amber-500/35 to-rose-500/45 transition-[width] duration-75"
-                  style={{ width: `${Math.round(holdProgress * 100)}%` }}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-0 bg-gradient-to-r from-amber-500/35 via-amber-400/40 to-yellow-400/45"
+                  style={{ width: `${progressPercent.toFixed(1)}%` }}
                 />
+                {/* 하단 실시간 진행률 프로그레스 바 */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute bottom-0 left-0 right-0 h-1.5 bg-slate-800/80"
+                >
+                  <div
+                    className="h-full bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-300"
+                    style={{ width: `${progressPercent.toFixed(1)}%` }}
+                  />
+                </div>
                 <div className="relative z-10 flex flex-col items-center justify-center gap-1.5">
                   {holdProgress >= 1 ? (
                     <Unlock className="h-6 w-6 text-emerald-300" />
                   ) : (
                     <Lock
                       className={`h-6 w-6 ${
-                        isHolding ? 'text-amber-300 animate-pulse' : 'text-slate-300'
+                        isHolding ? 'text-amber-300' : 'text-slate-300'
                       }`}
                     />
                   )}
-                  <span className="text-sm font-bold text-white">
+                  <span className="text-sm font-bold text-white font-mono-tabular">
                     {isHolding
-                      ? `계속 누르고 있으세요... (${remainingSeconds.toFixed(1)}초)`
+                      ? `잠금 해제 중... (${elapsedSeconds.toFixed(1)}초 / 3.0초)`
                       : '여기를 3초간 길게 눌러 교실 변경'}
                   </span>
                   <span className="text-[11px] text-slate-400">
-                    중간에 손을 떼면 잠금 해제가 취소됩니다.
+                    마우스 클릭 유지 또는 터치 유지 · 중간에 떼면 취소됩니다.
                   </span>
                 </div>
               </button>

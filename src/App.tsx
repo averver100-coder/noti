@@ -378,8 +378,6 @@ export default function App() {
           key={`${activeRoomCode}-${gasUrlVersion}`}
           roomCode={activeRoomCode}
           initialRoomName={activeRoomName}
-          onOpenAdmin={handleSelectAdminTrack}
-          onOpenGasSettings={() => setIsGasModalOpen(true)}
           onResetFixedRoom={handleResetFixedRoom}
         />
       ) : viewMode === 'homeroom' && authSession ? (

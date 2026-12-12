@@ -3,7 +3,6 @@ import {
   AlertCircle,
   Bell,
   ClipboardList,
-  Lock,
   RefreshCw,
   Settings,
   ShieldCheck,
@@ -50,8 +49,6 @@ import { RoomChangeLockModal } from './RoomChangeLockModal';
 interface ClassroomViewProps {
   roomCode: string;
   initialRoomName?: string;
-  onOpenAdmin: () => void;
-  onOpenGasSettings: () => void;
   onResetFixedRoom: () => void;
 }
 
@@ -98,8 +95,6 @@ function savePendingAcks(roomCode: string, items: PendingAckItem[]) {
 export const ClassroomView: React.FC<ClassroomViewProps> = ({
   roomCode,
   initialRoomName,
-  onOpenAdmin,
-  onOpenGasSettings,
   onResetFixedRoom,
 }) => {
   const gasUrl = getStoredGasUrl();
@@ -488,7 +483,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
             </div>
           </div>
 
-          {/* 우측: 실시간 시계 + GAS 연결 상태 + 효과음 토글 + 앱 설치 */}
+          {/* 우측: GAS 연결 상태 + 알림음 토글 + 앱 설치 + TTS 토글 */}
           <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0">
             <div className="hidden md:flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0">
               {!isOnline || connectionState === 'error' ? (
@@ -546,7 +541,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
             <button
               type="button"
               onClick={handleToggleTts}
-              className={`hidden sm:inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 ttsEnabled
                   ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25'
                   : 'border-slate-700 bg-slate-800 text-slate-400 hover:text-slate-200'
@@ -555,10 +550,6 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
             >
               TTS {ttsEnabled ? 'ON' : 'OFF'}
             </button>
-
-            <div className="rounded-lg border border-slate-800 bg-slate-950/90 px-3 py-1.5 font-mono-tabular text-sm sm:text-base font-bold text-sky-300 whitespace-nowrap shrink-0">
-              {formatClockHMS(now)}
-            </div>
           </div>
         </div>
       </header>
@@ -567,21 +558,14 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
       <main className="flex-1 flex flex-col justify-between px-4 sm:px-8 py-8 mx-auto w-full max-w-7xl">
         {/* GAS 미설정 / 연결 오류 알림 배너 */}
         {connectionState === 'unconfigured' && (
-          <div className="mx-auto mb-6 flex w-full max-w-3xl flex-col sm:flex-row items-start sm:items-center justify-between gap-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
+          <div className="mx-auto mb-6 flex w-full max-w-3xl items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-300" />
             <div>
               <p className="font-semibold text-amber-100">Google Apps Script 서버 주소가 아직 연결되지 않았습니다.</p>
               <p className="mt-1 text-xs text-amber-300/90">
-                연동 설정에서 배포한 웹 앱 URL을 입력하면 즉시 실시간 알림 수신이 시작됩니다.
+                교사용 브라우저의 관리자 화면(/admin) 또는 시작 화면 하단 설정에서 GAS 웹 앱 URL을 연결해 주세요.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onOpenGasSettings}
-              className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Settings className="h-4 w-4" />
-              GAS URL 설정
-            </button>
           </div>
         )}
 
@@ -671,24 +655,6 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
                 스피커 사운드 테스트/활성화
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={onOpenGasSettings}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-slate-400 hover:bg-slate-800 hover:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Settings className="h-4 w-4" />
-              연동 설정
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenAdmin}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-slate-400 hover:bg-slate-800 hover:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Lock className="h-4 w-4" />
-              관리자 화면
-            </button>
           </div>
         </section>
 

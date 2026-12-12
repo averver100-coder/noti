@@ -317,17 +317,27 @@ export const NoticeOverlay: React.FC<NoticeOverlayProps> = ({
                   cancelHold();
                 }
               }}
+              onDragStart={(e) => e.preventDefault()}
               onContextMenu={(e) => e.preventDefault()}
               aria-label="확인 완료 닫기 (1.5초간 길게 누르기)"
               className={`relative overflow-hidden inline-flex w-full sm:w-auto min-w-[290px] items-center justify-center gap-3 rounded-2xl ${theme.accentBg} ${theme.accentHover} py-5 px-10 text-2xl font-bold text-white shadow-xl transition-transform active:scale-[0.99] disabled:opacity-60 whitespace-nowrap shrink-0 select-none touch-none cursor-pointer`}
             >
-              {/* 1.5초 길게 누르기 진행 채움 바 */}
+              {/* 1.5초 길게 누르기 실시간 진행 채움 바 */}
               <span
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-y-0 left-0 bg-white/30"
-                style={{ width: `${Math.round(holdProgress * 100)}%` }}
+                style={{ width: `${(holdProgress * 100).toFixed(1)}%` }}
               />
-              <span className="relative z-10 inline-flex items-center justify-center gap-3">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute bottom-0 left-0 right-0 h-1.5 bg-black/20"
+              >
+                <span
+                  className="block h-full bg-white/90"
+                  style={{ width: `${(holdProgress * 100).toFixed(1)}%` }}
+                />
+              </span>
+              <span className="relative z-10 inline-flex items-center justify-center gap-3 font-mono-tabular">
                 <CheckCircle2 className="h-7 w-7 shrink-0" />
                 {isSubmitting
                   ? '확인 처리 중...'
@@ -339,7 +349,7 @@ export const NoticeOverlay: React.FC<NoticeOverlayProps> = ({
             <span className="text-xs font-medium text-slate-300/90 break-keep">
               {isHolding
                 ? '1.5초가 채워지면 자동으로 닫힙니다.'
-                : '실수 터치 방지를 위해 1.5초간 길게 눌러주세요.'}
+                : '실수 방지: 마우스 클릭 또는 터치를 1.5초간 길게 유지해 주세요.'}
             </span>
           </div>
         ) : (
