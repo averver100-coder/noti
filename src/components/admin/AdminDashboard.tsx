@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   ADMIN_POLL_INTERVAL_MS,
+  DEFAULT_SYSTEM_SETTINGS,
   ROLE_LABELS,
   getStoredGasUrl,
   saveCachedPublicRooms,
@@ -29,12 +30,15 @@ import {
   createNotice,
   deleteBoard,
   deleteUser,
+  expireDayNotices,
   fetchAdminSync,
   fetchAuditLogs,
   fetchUsers,
   saveUser,
   syncBoards,
   toggleNotice,
+  triggerGlobalReload,
+  updateSilentSettings,
 } from '../../services/gasApi';
 import type {
   AckLog,
@@ -42,9 +46,11 @@ import type {
   AuthSession,
   AuthUser,
   BoardDevice,
+  ClassPeriod,
   Notice,
   NoticeType,
   ParsedBoardInput,
+  SystemSettings,
   UserRole,
 } from '../../types';
 import { formatClockHMS } from '../../utils/date';
@@ -60,6 +66,7 @@ import { IPassSyncModal } from './IPassSyncModal';
 import { LiveBoardPreview, type NoticeDraftPreview } from './LiveBoardPreview';
 import { NoticeComposer } from './NoticeComposer';
 import { NoticeHistoryList } from './NoticeHistoryList';
+import { RemoteControlPanel } from './RemoteControlPanel';
 import { UserManagerTab } from './UserManagerTab';
 
 interface AdminDashboardProps {
@@ -94,6 +101,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const canViewAudit = isSystemPortal;
   const canManageUsers = isSystemPortal;
   const canOpenSettings = isSystemPortal;
+  const canRemoteControl = currentUser.role === 'SUPER' || currentUser.role === 'ADMIN';
 
   const [activeTab, setActiveTab] = useState<AdminTab>('notices');
   const [boards, setBoards] = useState<BoardDevice[]>([]);
@@ -101,6 +109,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [ackLogs, setAckLogs] = useState<AckLog[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [users, setUsers] = useState<AuthUser[]>([]);
+  const [systemSettings, setSystemSettings] = useState<SystemSettings>(DEFAULT_SYSTEM_SETTINGS);
   const [auditLoading, setAuditLoading] = useState(false);
   const [usersLoading, setUsersLoading] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -232,6 +241,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         setUsers(res.users);
       } else {
         setUsers([]);
+      }
+      if (res.systemSettings) {
+        setSystemSettings(res.systemSettings);
       }
       setLastSyncAt(formatClockHMS(new Date()));
       setErrorMsg('');
@@ -443,6 +455,77 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } catch (err) {
       if (handleAuthError(err)) return;
       showToast('error', err instanceof Error ? err.message : '계정 삭제에 실패했습니다.');
+    }
+  };
+
+  const handleTriggerGlobalReload = async () => {
+    const currentUrl = getStoredGasUrl();
+    if (!currentUrl) return;
+    try {
+      const res = await triggerGlobalReload(currentUrl, authToken);
+      if (res.systemSettings) {
+        setSystemSettings(res.systemSettings);
+      }
+      showToast('success', '전 교실 전자칠판에 새로고침 신호를 전송했습니다. (최대 20초 이내 반영)');
+      void loadAdminData();
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      showToast('error', err instanceof Error ? err.message : '원격 새로고침 신호 전송에 실패했습니다.');
+    }
+  };
+
+  const handleExpireDayNotices = async () => {
+    const currentUrl = getStoredGasUrl();
+    if (!currentUrl) return;
+    try {
+      const res = await expireDayNotices(currentUrl, authToken);
+      showToast(
+        'success',
+        res.count > 0
+          ? `당일 활성 일반 공지 ${res.count}건을 일괄 회수했습니다.`
+          : '현재 회수할 당일 활성 일반 공지가 없습니다.',
+      );
+      await loadAdminData();
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      showToast('error', err instanceof Error ? err.message : '활성 일반 공지 일괄 회수에 실패했습니다.');
+    }
+  };
+
+  const handleUpdateSilentSettings = async (patch: {
+    examSilentMode?: boolean;
+    scheduleAutoSilent?: boolean;
+    classPeriods?: ClassPeriod[];
+  }) => {
+    const currentUrl = getStoredGasUrl();
+    if (!currentUrl) return;
+    try {
+      const res = await updateSilentSettings(currentUrl, authToken, patch);
+      if (res.systemSettings) {
+        setSystemSettings(res.systemSettings);
+      }
+      if (patch.classPeriods) {
+        showToast('success', `정규 수업 시정표(${patch.classPeriods.length}개 교시)가 저장되었습니다.`);
+      } else if (patch.examSilentMode !== undefined) {
+        showToast(
+          'success',
+          patch.examSilentMode
+            ? '시험 기간 전체 무음 모드가 켜졌습니다. (긴급공지 포함 무음)'
+            : '시험 기간 전체 무음 모드가 해제되었습니다.',
+        );
+      } else if (patch.scheduleAutoSilent !== undefined) {
+        showToast(
+          'success',
+          patch.scheduleAutoSilent
+            ? '정규 수업 시간 일반 공지 자동 무음이 켜졌습니다.'
+            : '정규 수업 시간 자동 무음이 해제되었습니다.',
+        );
+      }
+      void loadAdminData();
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      showToast('error', err instanceof Error ? err.message : '무음·시정표 설정 저장에 실패했습니다.');
+      throw err;
     }
   };
 
@@ -735,6 +818,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           {activeTab === 'notices' ? (
             <div className="space-y-6">
+              {canRemoteControl && (
+                <RemoteControlPanel
+                  settings={systemSettings}
+                  disabled={!gasUrl}
+                  onTriggerGlobalReload={handleTriggerGlobalReload}
+                  onExpireDayNotices={handleExpireDayNotices}
+                  onUpdateSilentSettings={handleUpdateSilentSettings}
+                />
+              )}
+
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                 <div className="lg:col-span-6">
                   <NoticeComposer

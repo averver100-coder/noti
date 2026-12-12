@@ -1,8 +1,8 @@
 /**
  * 알림On (noti.srider.kr) - Google Apps Script 백엔드 (Code.gs)
  *
- * Google Sheets 5개 시트(칠판목록, 공지목록, 확인로그, 감사로그, 사용자목록)를 데이터베이스로 사용하여
- * 교실 전자칠판 실시간 공지 수신, RBAC 기반 교직원 인증, 감사로그 및 관리자 기능을 제공합니다.
+ * Google Sheets 6개 시트(칠판목록, 공지목록, 확인로그, 감사로그, 사용자목록, 시스템설정)를 데이터베이스로 사용하여
+ * 교실 전자칠판 실시간 공지 수신, RBAC 기반 교직원 인증, 감사로그, 원격 제어 및 무음 설정 기능을 제공합니다.
  */
 
 const SHEET_BOARDS = '칠판목록';
@@ -10,12 +10,24 @@ const SHEET_NOTICES = '공지목록';
 const SHEET_LOGS = '확인로그';
 const SHEET_AUDIT = '감사로그';
 const SHEET_USERS = '사용자목록';
+const SHEET_SETTINGS = '시스템설정';
 const PROP_VERSION = 'DATA_VERSION';
 const SESSION_PREFIX = 'SES_';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12시간
 
 // 온라인 판정 기준 시간 (밀리초): 90초 이내 접속 시 온라인
 const ONLINE_THRESHOLD_MS = 90 * 1000;
+
+// 기본 고등학교 정규 수업 시정표 (1~7교시)
+const DEFAULT_CLASS_PERIODS_ = [
+  { label: '1교시', start: '08:50', end: '09:40' },
+  { label: '2교시', start: '09:50', end: '10:40' },
+  { label: '3교시', start: '10:50', end: '11:40' },
+  { label: '4교시', start: '11:50', end: '12:40' },
+  { label: '5교시', start: '13:40', end: '14:30' },
+  { label: '6교시', start: '14:40', end: '15:30' },
+  { label: '7교시', start: '15:40', end: '16:30' }
+];
 
 /**
  * 초기 시트 생성 및 서식 초기화
@@ -113,9 +125,12 @@ function setupSheets() {
     ]]);
   }
 
-  // 기본 시트(Sheet1 등)가 비어있고 위 5개 시트가 존재하면 정리
+  // 시스템설정 시트 및 기본 행 4개 초기화
+  ensureSystemSettingsSheet_(ss);
+
+  // 기본 시트(Sheet1 등)가 비어있고 위 6개 시트가 존재하면 정리
   const defaultSheet = ss.getSheetByName('시트1') || ss.getSheetByName('Sheet1');
-  if (defaultSheet && ss.getSheets().length > 5 && defaultSheet.getLastRow() === 0) {
+  if (defaultSheet && ss.getSheets().length > 6 && defaultSheet.getLastRow() === 0) {
     ss.deleteSheet(defaultSheet);
   }
 
@@ -125,6 +140,175 @@ function setupSheets() {
   }
 
   return { ok: true, message: '시트 초기화가 완료되었습니다.' };
+}
+
+/**
+ * 시스템설정 시트 자동 초기화 (없으면 생성 후 기본 4개 설정 행 추가)
+ */
+function ensureSystemSettingsSheet_(ss) {
+  let sheet = ss.getSheetByName(SHEET_SETTINGS);
+  const headers = ['설정키', '설정값', '설명'];
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_SETTINGS);
+    sheet.getRange(1, 1, 1, 3).setValues([headers]);
+    sheet.getRange(1, 1, 1, 3)
+      .setBackground('#0F172A')
+      .setFontColor('#FFFFFF')
+      .setFontWeight('bold')
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+    sheet.setRowHeight(1, 34);
+    sheet.setFrozenRows(1);
+    const maxRows = Math.max(sheet.getMaxRows(), 200);
+    sheet.getRange(1, 1, maxRows, 3).setNumberFormat('@');
+    sheet.setColumnWidth(1, 180);
+    sheet.setColumnWidth(2, 460);
+    sheet.setColumnWidth(3, 280);
+  } else {
+    const firstRow = sheet.getRange(1, 1, 1, 3).getValues()[0];
+    const hasAnyHeader = firstRow.some(function (cell) { return String(cell).trim() !== ''; });
+    if (!hasAnyHeader) {
+      sheet.getRange(1, 1, 1, 3).setValues([headers]);
+      sheet.getRange(1, 1, 1, 3)
+        .setBackground('#0F172A')
+        .setFontColor('#FFFFFF')
+        .setFontWeight('bold')
+        .setHorizontalAlignment('center')
+        .setVerticalAlignment('middle');
+      sheet.setRowHeight(1, 34);
+      sheet.setFrozenRows(1);
+    }
+  }
+
+  const existingKeys = {};
+  const lastRow = sheet.getLastRow();
+  if (lastRow >= 2) {
+    const keyValues = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < keyValues.length; i++) {
+      const k = normalizeText_(keyValues[i][0]);
+      if (k) existingKeys[k] = i + 2;
+    }
+  }
+
+  const defaults = [
+    ['clientReloadToken', String(Date.now()), '전 교실 전자칠판 원격 새로고침 토큰'],
+    ['examSilentMode', 'FALSE', '시험 기간 전체 무음 모드 (긴급공지 포함 모든 차임벨 음소거)'],
+    ['scheduleAutoSilent', 'TRUE', '정규 수업 시간 일반 공지 자동 무음 모드'],
+    ['classPeriods', JSON.stringify(DEFAULT_CLASS_PERIODS_), '교시별 정규 수업 시정표 JSON']
+  ];
+
+  const rowsToAppend = [];
+  defaults.forEach(function (item) {
+    if (!existingKeys[item[0]]) {
+      rowsToAppend.push(item);
+    }
+  });
+
+  if (rowsToAppend.length > 0) {
+    const startRow = Math.max(sheet.getLastRow() + 1, 2);
+    sheet.getRange(startRow, 1, rowsToAppend.length, 3)
+      .setNumberFormat('@')
+      .setValues(rowsToAppend);
+  }
+
+  return sheet;
+}
+
+function sanitizeClassPeriods_(raw) {
+  let list = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return DEFAULT_CLASS_PERIODS_.slice();
+    try {
+      list = JSON.parse(trimmed);
+    } catch (err) {
+      return DEFAULT_CLASS_PERIODS_.slice();
+    }
+  }
+  if (!Array.isArray(list)) return DEFAULT_CLASS_PERIODS_.slice();
+
+  const cleaned = [];
+  const timeRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
+  for (let i = 0; i < list.length && cleaned.length < 15; i++) {
+    const item = list[i];
+    if (!item || typeof item !== 'object') continue;
+    const label = normalizeText_(item.label) || ((cleaned.length + 1) + '교시');
+    const start = normalizeText_(item.start);
+    const end = normalizeText_(item.end);
+    if (!timeRegex.test(start) || !timeRegex.test(end)) continue;
+    if (start >= end) continue;
+    cleaned.push({ label: label, start: start, end: end });
+  }
+  return cleaned.length > 0 ? cleaned : DEFAULT_CLASS_PERIODS_.slice();
+}
+
+function readSystemSettings_(ss) {
+  const sheet = ensureSystemSettingsSheet_(ss);
+  const lastRow = sheet.getLastRow();
+  const map = {};
+  if (lastRow >= 2) {
+    const values = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
+    for (let i = 0; i < values.length; i++) {
+      const k = normalizeText_(values[i][0]);
+      if (k) {
+        map[k] = values[i][1];
+      }
+    }
+  }
+
+  const reloadToken = normalizeText_(map.clientReloadToken) || String(Date.now());
+  const examSilentMode = map.examSilentMode !== undefined ? toBool_(map.examSilentMode) : false;
+  const scheduleAutoSilent = map.scheduleAutoSilent !== undefined ? toBool_(map.scheduleAutoSilent) : true;
+  const classPeriods = sanitizeClassPeriods_(map.classPeriods);
+
+  return {
+    clientReloadToken: reloadToken,
+    examSilentMode: examSilentMode,
+    scheduleAutoSilent: scheduleAutoSilent,
+    classPeriods: classPeriods
+  };
+}
+
+function upsertSystemSettings_(ss, patch) {
+  const sheet = ensureSystemSettingsSheet_(ss);
+  const lastRow = sheet.getLastRow();
+  const keyToRow = {};
+  if (lastRow >= 2) {
+    const keyVals = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < keyVals.length; i++) {
+      const k = normalizeText_(keyVals[i][0]);
+      if (k) keyToRow[k] = i + 2;
+    }
+  }
+
+  const descriptions = {
+    clientReloadToken: '전 교실 전자칠판 원격 새로고침 토큰',
+    examSilentMode: '시험 기간 전체 무음 모드 (긴급공지 포함 모든 차임벨 음소거)',
+    scheduleAutoSilent: '정규 수업 시간 일반 공지 자동 무음 모드',
+    classPeriods: '교시별 정규 수업 시정표 JSON'
+  };
+
+  Object.keys(patch).forEach(function (key) {
+    if (patch[key] === undefined) return;
+    let formattedVal;
+    if (typeof patch[key] === 'boolean') {
+      formattedVal = patch[key] ? 'TRUE' : 'FALSE';
+    } else if (typeof patch[key] === 'object') {
+      formattedVal = JSON.stringify(patch[key]);
+    } else {
+      formattedVal = String(patch[key]);
+    }
+
+    if (keyToRow[key]) {
+      sheet.getRange(keyToRow[key], 2).setNumberFormat('@').setValue(formattedVal);
+    } else {
+      const nextRow = Math.max(sheet.getLastRow() + 1, 2);
+      sheet.getRange(nextRow, 1, 1, 3)
+        .setNumberFormat('@')
+        .setValues([[key, formattedVal, descriptions[key] || '']]);
+      keyToRow[key] = nextRow;
+    }
+  });
 }
 
 /**
@@ -197,6 +381,8 @@ function ensureSheetsReady_() {
         noticesSheet.setColumnWidth(12, 200);
       }
     }
+    // 기존 시스템설정 시트 누락 시 자동 생성 및 기본값 보완
+    ensureSystemSettingsSheet_(ss);
   }
   return ss;
 }
@@ -602,6 +788,7 @@ function doGet(e) {
       const ackLogs = readLogs_(ss);
       const auditLogs = user.role === 'SUPER' ? readAuditLogs_(ss, 100) : [];
       const usersList = user.role === 'SUPER' ? readUsers_(ss).map(sanitizeUser_) : [];
+      const systemSettings = readSystemSettings_(ss);
 
       return jsonOutput_({
         ok: true,
@@ -612,7 +799,8 @@ function doGet(e) {
         notices: filteredNotices,
         ackLogs: ackLogs,
         auditLogs: auditLogs,
-        users: usersList
+        users: usersList,
+        systemSettings: systemSettings
       });
     }
 
@@ -728,6 +916,9 @@ function doGet(e) {
       }
     }
 
+    // 4) 시스템 설정(원격 새로고침 토큰 · 무음 모드 · 시정표) 조회
+    const systemSettings = readSystemSettings_(ss);
+
     // 예약 공지 도래 및 만료 시에도 버전이 즉시 갱신되도록 유효 공지 목록 해시를 버전에 반영
     const effectiveVersion = computeBoardSyncVersion_(getVersion_(), activeNotices);
 
@@ -737,7 +928,8 @@ function doGet(e) {
       version: effectiveVersion,
       roomInfo: roomInfo,
       notices: activeNotices,
-      ackedNoticeIds: Object.keys(ackedMap)
+      ackedNoticeIds: Object.keys(ackedMap),
+      systemSettings: systemSettings
     });
   } catch (err) {
     return jsonOutput_({
@@ -1468,6 +1660,147 @@ function doPost(e) {
         }
       }
       return jsonOutput_({ ok: false, error: '해당 사용자를 찾을 수 없습니다.' });
+    }
+
+    // 7) 전 교실 전자칠판 원격 강제 새로고침 신호 발송 (SUPER · ADMIN 허용)
+    if (action === 'triggerGlobalReload') {
+      if (currentUser.role !== 'SUPER' && currentUser.role !== 'ADMIN') {
+        return jsonOutput_({ ok: false, error: '교감/부장교사(ADMIN) 또는 최고관리자(SUPER)만 원격 새로고침을 실행할 수 있습니다.' });
+      }
+
+      const newToken = String(Date.now());
+      upsertSystemSettings_(ss, { clientReloadToken: newToken });
+      writeAuditLog_(
+        ss,
+        actor,
+        '원격새로고침',
+        '-',
+        '전 교실 전자칠판 화면 새로고침',
+        'ALL',
+        '원격 새로고침 토큰 갱신 (' + newToken + ')'
+      );
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        clientReloadToken: newToken,
+        systemSettings: readSystemSettings_(ss),
+        version: version
+      });
+    }
+
+    // 8) 방과 후 당일 활성 일반 공지 일괄 회수 (긴급공지 제외, SUPER · ADMIN 허용)
+    if (action === 'expireDayNotices') {
+      if (currentUser.role !== 'SUPER' && currentUser.role !== 'ADMIN') {
+        return jsonOutput_({ ok: false, error: '교감/부장교사(ADMIN) 또는 최고관리자(SUPER)만 일괄 공지 회수를 실행할 수 있습니다.' });
+      }
+
+      const noticeSheet = ss.getSheetByName(SHEET_NOTICES);
+      const allNotices = readNotices_(ss);
+      const todayKst = Utilities.formatDate(now, 'Asia/Seoul', 'yyyy-MM-dd');
+      let expiredCount = 0;
+
+      for (let i = 0; i < allNotices.length; i++) {
+        const n = allNotices[i];
+        if (!n.active) continue;
+        if (n.type === '긴급공지') continue;
+        if (n.scheduledAt) {
+          const schedMs = Date.parse(n.scheduledAt);
+          if (!isNaN(schedMs) && schedMs > now.getTime()) continue;
+        }
+
+        const baseDateStr = n.scheduledAt || n.createdAt;
+        let isToday = false;
+        if (baseDateStr) {
+          const parsedBase = new Date(baseDateStr);
+          if (!isNaN(parsedBase.getTime())) {
+            isToday = Utilities.formatDate(parsedBase, 'Asia/Seoul', 'yyyy-MM-dd') === todayKst;
+          }
+        }
+        if (!isToday && n.createdAt) {
+          const parsedCreated = new Date(n.createdAt);
+          if (!isNaN(parsedCreated.getTime())) {
+            isToday = Utilities.formatDate(parsedCreated, 'Asia/Seoul', 'yyyy-MM-dd') === todayKst;
+          }
+        }
+        if (!isToday) continue;
+
+        noticeSheet.getRange(n.rowIndex, 8).setValue(false);
+        noticeSheet.getRange(n.rowIndex, 9).setNumberFormat('@').setValue(nowIso);
+        expiredCount++;
+      }
+
+      writeAuditLog_(
+        ss,
+        actor,
+        '일괄조기종료',
+        '-',
+        '활성 일반 공지 일괄 회수',
+        'ALL',
+        '당일 활성 일반 공지 ' + expiredCount + '건 일괄 비활성화 (긴급공지 제외)'
+      );
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        count: expiredCount,
+        version: version
+      });
+    }
+
+    // 9) 시험 기간 무음 · 수업 시간 자동 무음 · 시정표 설정 저장 (SUPER · ADMIN 허용)
+    if (action === 'updateSilentSettings') {
+      if (currentUser.role !== 'SUPER' && currentUser.role !== 'ADMIN') {
+        return jsonOutput_({ ok: false, error: '교감/부장교사(ADMIN) 또는 최고관리자(SUPER)만 알림음·시정표 설정을 변경할 수 있습니다.' });
+      }
+
+      const patch = {};
+      if (payload.examSilentMode !== undefined) {
+        patch.examSilentMode = Boolean(payload.examSilentMode);
+      }
+      if (payload.scheduleAutoSilent !== undefined) {
+        patch.scheduleAutoSilent = Boolean(payload.scheduleAutoSilent);
+      }
+      if (payload.classPeriods !== undefined) {
+        if (!Array.isArray(payload.classPeriods) || payload.classPeriods.length === 0) {
+          return jsonOutput_({ ok: false, error: '시정표는 최소 1개 이상의 교시가 필요합니다.' });
+        }
+        const timeRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
+        const validatedPeriods = [];
+        for (let i = 0; i < payload.classPeriods.length && validatedPeriods.length < 15; i++) {
+          const p = payload.classPeriods[i];
+          const label = normalizeText_(p && p.label) || ((i + 1) + '교시');
+          const start = normalizeText_(p && p.start);
+          const end = normalizeText_(p && p.end);
+          if (!timeRegex.test(start) || !timeRegex.test(end)) {
+            return jsonOutput_({ ok: false, error: label + '의 시작/종료 시각을 HH:MM 형식으로 입력해 주세요.' });
+          }
+          if (start >= end) {
+            return jsonOutput_({ ok: false, error: label + '의 종료 시각은 시작 시각보다 늦어야 합니다.' });
+          }
+          validatedPeriods.push({ label: label, start: start, end: end });
+        }
+        patch.classPeriods = validatedPeriods;
+      }
+
+      upsertSystemSettings_(ss, patch);
+      const savedSettings = readSystemSettings_(ss);
+
+      writeAuditLog_(
+        ss,
+        actor,
+        '무음설정변경',
+        '-',
+        '알림음 및 시정표 설정 변경',
+        'ALL',
+        '시험무음: ' + (savedSettings.examSilentMode ? 'ON' : 'OFF') +
+          ' · 수업중무음: ' + (savedSettings.scheduleAutoSilent ? 'ON' : 'OFF') +
+          ' · 교시수: ' + savedSettings.classPeriods.length + '개'
+      );
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        systemSettings: savedSettings,
+        version: version
+      });
     }
 
     return jsonOutput_({ ok: false, error: '지원하지 않는 action입니다: ' + action });

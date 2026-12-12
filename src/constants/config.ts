@@ -1,9 +1,11 @@
 import type {
   AuthSession,
+  ClassPeriod,
   CustomExpirationPreset,
   NoticeTemplate,
   NoticeType,
   PublicRoom,
+  SystemSettings,
   UserRole,
 } from '../types';
 
@@ -44,7 +46,25 @@ export const STORAGE_KEYS = {
   CUSTOM_NOTICE_TEMPLATES: 'alim_on_custom_notice_templates',
   ACKED_PREFIX: 'alim_on_acked_',
   PENDING_ACKS_PREFIX: 'alim_on_pending_acks_',
+  RELOAD_TOKEN: 'noti_reload_token',
 } as const;
+
+export const DEFAULT_CLASS_PERIODS: ClassPeriod[] = [
+  { label: '1교시', start: '08:50', end: '09:40' },
+  { label: '2교시', start: '09:50', end: '10:40' },
+  { label: '3교시', start: '10:50', end: '11:40' },
+  { label: '4교시', start: '11:50', end: '12:40' },
+  { label: '5교시', start: '13:40', end: '14:30' },
+  { label: '6교시', start: '14:40', end: '15:30' },
+  { label: '7교시', start: '15:40', end: '16:30' },
+];
+
+export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
+  clientReloadToken: '',
+  examSilentMode: false,
+  scheduleAutoSilent: true,
+  classPeriods: DEFAULT_CLASS_PERIODS,
+};
 
 export const BUILT_IN_NOTICE_TEMPLATES: NoticeTemplate[] = [
   {

@@ -95,7 +95,24 @@ export type AuditActionType =
   | '교직원등록'
   | '교직원수정'
   | '교직원삭제'
+  | '원격새로고침'
+  | '일괄조기종료'
+  | '무음설정변경'
+  | 'PIN변경'
   | string;
+
+export interface ClassPeriod {
+  label: string;
+  start: string; // 'HH:MM'
+  end: string; // 'HH:MM'
+}
+
+export interface SystemSettings {
+  clientReloadToken: string;
+  examSilentMode: boolean;
+  scheduleAutoSilent: boolean;
+  classPeriods: ClassPeriod[];
+}
 
 export interface AuditLog {
   loggedAt: string;
@@ -151,6 +168,7 @@ export interface BoardSyncResponse {
   roomInfo?: RoomInfo;
   notices?: Notice[];
   ackedNoticeIds?: string[];
+  systemSettings?: SystemSettings;
   error?: string;
 }
 
@@ -165,6 +183,7 @@ export interface AdminSyncResponse {
   ackLogs?: AckLog[];
   auditLogs?: AuditLog[];
   users?: AuthUser[];
+  systemSettings?: SystemSettings;
   error?: string;
 }
 

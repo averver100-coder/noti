@@ -8,11 +8,11 @@ import {
   Settings,
   ShieldCheck,
   Volume2,
-  VolumeX,
   Wifi,
   WifiOff,
 } from 'lucide-react';
 import {
+  DEFAULT_SYSTEM_SETTINGS,
   POLL_INTERVAL_MS,
   STORAGE_KEYS,
   getFixedRoom,
@@ -23,7 +23,7 @@ import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { useSmartPolling } from '../../hooks/useSmartPolling';
 import { useWakeLock } from '../../hooks/useWakeLock';
 import { ackNotice, fetchBoardSync, sendBoardStateHeartbeat } from '../../services/gasApi';
-import type { Notice, PendingAckItem, RoomInfo } from '../../types';
+import type { Notice, PendingAckItem, RoomInfo, SystemSettings } from '../../types';
 import {
   formatClockHMS,
   formatKoreanDateFull,
@@ -32,6 +32,7 @@ import {
   isSameLocalDay,
 } from '../../utils/date';
 import { isCleanGradeClassCode } from '../../utils/room';
+import { evaluateNoticeSilence, findActiveClassPeriod } from '../../utils/schedule';
 import {
   isAudioReady,
   playNoticeChime,
@@ -124,6 +125,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
   const [syncError, setSyncError] = useState<string>('');
   const [isSyncing, setIsSyncing] = useState(false);
   const [isAckSubmitting, setIsAckSubmitting] = useState(false);
+  const [systemSettings, setSystemSettings] = useState<SystemSettings>(DEFAULT_SYSTEM_SETTINGS);
 
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
     try {
@@ -213,6 +215,30 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
           if (res.roomInfo.registered && getFixedRoom() === roomCode) {
             saveFixedRoom(roomCode, res.roomInfo.roomName);
           }
+        }
+
+        // 시스템 설정(원격 새로고침 토큰 · 시험/수업 자동 무음)은 공지 버전과 무관하게 매 폴링마다 즉시 반영
+        if (res.systemSettings) {
+          const incomingToken = (res.systemSettings.clientReloadToken || '').trim();
+          if (incomingToken) {
+            let shouldReload = false;
+            try {
+              const storedToken = localStorage.getItem(STORAGE_KEYS.RELOAD_TOKEN);
+              if (!storedToken) {
+                localStorage.setItem(STORAGE_KEYS.RELOAD_TOKEN, incomingToken);
+              } else if (storedToken !== incomingToken) {
+                localStorage.setItem(STORAGE_KEYS.RELOAD_TOKEN, incomingToken);
+                shouldReload = true;
+              }
+            } catch {
+              // 로컬 스토리지 접근 불가 시 무한 새로고침 방지를 위해 건너뜀
+            }
+            if (shouldReload) {
+              window.location.reload();
+              return;
+            }
+          }
+          setSystemSettings(res.systemSettings);
         }
 
         // 버전 변경 여부 또는 강제 동기화 여부 확인 후 불필요한 리렌더링 방지
@@ -322,12 +348,39 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
     );
   }, [notices]);
 
-  // 새 미확인 공지가 화면에 표출될 때 효과음 / TTS 재생
+  // 현재 시각 기준 진행 중인 수업 교시 판별 (분 단위 갱신)
+  const currentMinuteBucket = now.getHours() * 60 + now.getMinutes();
+  const activeClassPeriod = useMemo(
+    () => findActiveClassPeriod(systemSettings.classPeriods, new Date()),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [systemSettings.classPeriods, currentMinuteBucket],
+  );
+
+  // 시험 기간 전체 무음 모드 진입 시 재생 중인 TTS 즉시 중단
   useEffect(() => {
-    if (!currentAlertNotice || !soundEnabled) return;
+    if (systemSettings.examSilentMode) {
+      stopSpeaking();
+    }
+  }, [systemSettings.examSilentMode]);
+
+  // 새 미확인 공지가 화면에 표출될 때 효과음 / TTS 재생 (시험 기간 · 수업 시간 자동 무음 적용)
+  useEffect(() => {
+    if (!currentAlertNotice) return;
     if (playedNoticeIdsRef.current.has(currentAlertNotice.id)) return;
 
     playedNoticeIdsRef.current.add(currentAlertNotice.id);
+
+    const silence = evaluateNoticeSilence(
+      currentAlertNotice.type,
+      soundEnabled,
+      systemSettings,
+      new Date(),
+    );
+    if (silence.silent) {
+      stopSpeaking();
+      return;
+    }
+
     void playNoticeChime(currentAlertNotice.type).then((played) => {
       if (played) setAudioUnlocked(true);
     });
@@ -338,7 +391,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
         currentAlertNotice.content,
       );
     }
-  }, [currentAlertNotice, soundEnabled, ttsEnabled]);
+  }, [currentAlertNotice, soundEnabled, ttsEnabled, systemSettings]);
 
   const handleToggleSound = async () => {
     const next = !soundEnabled;
@@ -351,7 +404,9 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
     if (next) {
       const ok = await unlockAudioContext();
       setAudioUnlocked(ok);
-      void playNoticeChime('일반안내');
+      if (!systemSettings.examSilentMode) {
+        void playNoticeChime('일반안내');
+      }
     } else {
       stopSpeaking();
     }
@@ -454,19 +509,37 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => void handleToggleSound()}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                soundEnabled
-                  ? 'border-sky-500/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
-                  : 'border-slate-700 bg-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-              title="알림 효과음 켜기/끄기"
-            >
-              {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-              <span className="hidden sm:inline">{soundEnabled ? '알림음 ON' : '알림음 OFF'}</span>
-            </button>
+            {systemSettings.examSilentMode ? (
+              <span
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/50 bg-rose-500/20 px-3 py-1.5 text-xs font-bold text-rose-200 whitespace-nowrap shrink-0"
+                title="시험 기간 전체 무음 모드가 활성화되어 긴급공지를 포함한 모든 알림음이 울리지 않습니다."
+              >
+                🔇 시험기간 무음
+              </span>
+            ) : systemSettings.scheduleAutoSilent && activeClassPeriod ? (
+              <button
+                type="button"
+                onClick={() => void handleToggleSound()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/20 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title={`${activeClassPeriod.label} (${activeClassPeriod.start}~${activeClassPeriod.end}) 수업 시간 자동 무음 적용 중 · 일반 공지는 무음으로 표시되고 긴급공지만 알림음이 울립니다.`}
+              >
+                <span>🔕 수업중 무음</span>
+                {!soundEnabled && <span className="text-[11px] opacity-80">(OFF)</span>}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleToggleSound()}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  soundEnabled
+                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
+                    : 'border-slate-700 bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+                title="알림 효과음 켜기/끄기"
+              >
+                <span>{soundEnabled ? '🔊 알림음 ON' : '🔇 알림음 OFF'}</span>
+              </button>
+            )}
 
             <PWAInstallButton variant="dark" label="앱 설치" />
 
@@ -584,13 +657,13 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
               {lastSyncAt ? `최근 확인 ${lastSyncAt}` : '즉시 동기화'}
             </button>
 
-            {soundEnabled && !audioUnlocked && (
+            {soundEnabled && !audioUnlocked && !systemSettings.examSilentMode && (
               <button
                 type="button"
                 onClick={async () => {
                   const ok = await unlockAudioContext();
                   setAudioUnlocked(ok);
-                  if (ok) void playNoticeChime('일반안내');
+                  if (ok && !systemSettings.examSilentMode) void playNoticeChime('일반안내');
                 }}
                 className="inline-flex items-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/15 px-4 py-2.5 text-xs sm:text-sm font-semibold text-sky-300 hover:bg-sky-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
@@ -660,7 +733,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
           queueTotal={unackedNotices.length}
           roomDisplayName={roomDisplayTitle}
           isSubmitting={isAckSubmitting}
-          soundEnabled={soundEnabled}
+          soundEnabled={soundEnabled && !systemSettings.examSilentMode}
           onAcknowledge={(id) => void handleAcknowledge(id)}
         />
       )}
@@ -673,7 +746,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
           queueTotal={1}
           roomDisplayName={roomDisplayTitle}
           isSubmitting={false}
-          soundEnabled={soundEnabled}
+          soundEnabled={soundEnabled && !systemSettings.examSilentMode}
           replayMode
           onAcknowledge={() => {
             stopSpeaking();

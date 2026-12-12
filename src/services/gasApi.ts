@@ -2,11 +2,13 @@ import type {
   AdminSyncResponse,
   AuditLogsResponse,
   BoardSyncResponse,
+  ClassPeriod,
   LoginResponse,
   NoticeType,
   ParsedBoardInput,
   PingResponse,
   PublicRoomsResponse,
+  SystemSettings,
   UserRole,
   UsersResponse,
 } from '../types';
@@ -364,5 +366,44 @@ export async function deleteBoard(gasUrl: string, authToken: string, roomCode: s
     action: 'deleteBoard',
     authToken,
     roomCode,
+  });
+}
+
+export async function triggerGlobalReload(gasUrl: string, authToken: string) {
+  return postJsonGas<{
+    ok: boolean;
+    clientReloadToken: string;
+    systemSettings?: SystemSettings;
+    version: string;
+  }>(gasUrl, {
+    action: 'triggerGlobalReload',
+    authToken,
+  });
+}
+
+export async function expireDayNotices(gasUrl: string, authToken: string) {
+  return postJsonGas<{ ok: boolean; count: number; version: string }>(gasUrl, {
+    action: 'expireDayNotices',
+    authToken,
+  });
+}
+
+export async function updateSilentSettings(
+  gasUrl: string,
+  authToken: string,
+  params: {
+    examSilentMode?: boolean;
+    scheduleAutoSilent?: boolean;
+    classPeriods?: ClassPeriod[];
+  },
+) {
+  return postJsonGas<{
+    ok: boolean;
+    systemSettings: SystemSettings;
+    version: string;
+  }>(gasUrl, {
+    action: 'updateSilentSettings',
+    authToken,
+    ...params,
   });
 }
