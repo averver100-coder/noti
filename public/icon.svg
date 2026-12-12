@@ -1,8 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <rect width="512" height="512" rx="112" fill="#0F172A"/>
-  <rect x="44" y="44" width="424" height="424" rx="84" stroke="#1E293B" stroke-width="8"/>
-  <path d="M256 116C202.981 116 160 158.981 160 212V278.4L134.8 318.72C130.73 325.23 135.41 333.6 143.09 333.6H368.91C376.59 333.6 381.27 325.23 377.2 318.72L352 278.4V212C352 158.981 309.019 116 256 116Z" fill="#38BDF8"/>
-  <path d="M222 356C226.4 374.3 240.1 388 256 388C271.9 388 285.6 374.3 290 356H222Z" fill="#E0F2FE"/>
-  <circle cx="356" cy="148" r="34" fill="#F97316"/>
-  <circle cx="356" cy="148" r="14" fill="#FFF7ED"/>
+  <path d="M256 24L444 76V248C444 364 366 446 256 488C146 446 68 364 68 248V76L256 24Z" fill="#14325C" stroke="#D4AF6A" stroke-width="22" stroke-linejoin="round"/>
+  <path d="M256 54L418 98V248C418 346 352 418 256 456C160 418 94 346 94 248V98L256 54Z" stroke="#D4AF6A" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M256 124C212 124 176 160 176 204V258L154 292C151 297 154 304 161 304H351C358 304 361 297 358 292L336 258V204C336 160 300 124 256 124Z" fill="#D4AF6A"/>
+  <circle cx="256" cy="326" r="22" fill="#D4AF6A"/>
 </svg>
