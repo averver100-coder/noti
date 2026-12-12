@@ -7,9 +7,10 @@ export function useWakeLock() {
   );
   const [enabled, setEnabled] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(STORAGE_KEYS.WAKE_LOCK_ENABLED) === 'true';
+      const saved = localStorage.getItem(STORAGE_KEYS.WAKE_LOCK_ENABLED);
+      return saved === null ? true : saved === 'true';
     } catch {
-      return false;
+      return true;
     }
   });
   const [active, setActive] = useState(false);

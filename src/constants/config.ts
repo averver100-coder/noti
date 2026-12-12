@@ -6,6 +6,7 @@ import type {
   NoticeTemplate,
   NoticeType,
   PublicRoom,
+  StandbyWidgetSettings,
   SystemSettings,
   UserRole,
 } from '../types';
@@ -50,6 +51,7 @@ export const STORAGE_KEYS = {
   ACKED_PREFIX: 'alim_on_acked_',
   PENDING_ACKS_PREFIX: 'alim_on_pending_acks_',
   RELOAD_TOKEN: 'noti_reload_token',
+  STANDBY_WIDGETS_OVERRIDE: 'noti_standby_widgets_override',
 } as const;
 
 export const DEFAULT_CLASS_PERIODS: ClassPeriod[] = [
@@ -70,6 +72,68 @@ export const DEFAULT_AUTO_EXPIRE_SCHEDULE: AutoExpireSchedule = {
   fri: '15:30',
 };
 
+export const KOREA_WEATHER_CITIES: ReadonlyArray<{
+  name: string;
+  latitude: number;
+  longitude: number;
+}> = [
+  { name: '서울특별시', latitude: 37.5665, longitude: 126.978 },
+  { name: '수원시', latitude: 37.2636, longitude: 127.0286 },
+  { name: '화성시', latitude: 37.1995, longitude: 126.8312 },
+  { name: '성남시', latitude: 37.4201, longitude: 127.1262 },
+  { name: '용인시', latitude: 37.2411, longitude: 127.1776 },
+  { name: '인천광역시', latitude: 37.4563, longitude: 126.7052 },
+  { name: '대전광역시', latitude: 36.3504, longitude: 127.3845 },
+  { name: '세종특별자치시', latitude: 36.4801, longitude: 127.289 },
+  { name: '대구광역시', latitude: 35.8714, longitude: 128.6014 },
+  { name: '부산광역시', latitude: 35.1796, longitude: 129.0756 },
+  { name: '울산광역시', latitude: 35.5384, longitude: 129.3114 },
+  { name: '광주광역시', latitude: 35.1595, longitude: 126.8526 },
+  { name: '춘천시', latitude: 37.8813, longitude: 127.7298 },
+  { name: '청주시', latitude: 36.6424, longitude: 127.489 },
+  { name: '전주시', latitude: 35.8242, longitude: 127.148 },
+  { name: '제주시', latitude: 33.4996, longitude: 126.5312 },
+];
+
+export const DEFAULT_STANDBY_WIDGETS: StandbyWidgetSettings = {
+  enabled: true,
+  weather: {
+    enabled: true,
+    locationName: '서울특별시',
+    latitude: 37.5665,
+    longitude: 126.978,
+  },
+  meal: {
+    enabled: true,
+    schoolName: '',
+    officeCode: '',
+    schoolCode: '',
+    neisApiKey: '',
+    customLunchMenu: '',
+    customDinnerMenu: '',
+  },
+  logoSlider: {
+    enabled: true,
+    schoolName: '우리 학교 알림On',
+    schoolMotto: '바른 인성과 창의성을 갖춘 행복한 배움터',
+    intervalSeconds: 6,
+    slides: [
+      {
+        id: 'slide_default_emblem',
+        imageUrl: '/noti-logo.png',
+        title: '우리 학교 교표 · 엠블럼',
+        subtitle: '위젯 설정에서 학교 로고 이미지와 교훈 문구를 자유롭게 등록하세요',
+      },
+      {
+        id: 'slide_default_values',
+        imageUrl: '',
+        title: '오늘도 서로 배려하며 즐거운 하루',
+        subtitle: '수업 집중 · 안전 생활 · 친구 존중',
+      },
+    ],
+  },
+};
+
 export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   clientReloadToken: '',
   examSilentMode: false,
@@ -78,6 +142,7 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   autoExpireEnabled: true,
   autoExpireSchedule: DEFAULT_AUTO_EXPIRE_SCHEDULE,
   lastAutoExpireDate: '',
+  standbyWidgets: DEFAULT_STANDBY_WIDGETS,
 };
 
 export const BUILT_IN_NOTICE_TEMPLATES: NoticeTemplate[] = [
@@ -467,6 +532,116 @@ export function saveStaffSession(session: AuthSession | null): void {
       sessionStorage.removeItem(STORAGE_KEYS.LEGACY_STAFF_SESSION);
     } else {
       localStorage.setItem(STORAGE_KEYS.STAFF_SESSION, JSON.stringify(session));
+    }
+  } catch {
+    // 무시
+  }
+}
+
+export function sanitizeStandbyWidgetSettings(
+  raw?: Partial<StandbyWidgetSettings> | null,
+): StandbyWidgetSettings {
+  const base = DEFAULT_STANDBY_WIDGETS;
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...base,
+      weather: { ...base.weather },
+      meal: { ...base.meal },
+      logoSlider: {
+        ...base.logoSlider,
+        slides: base.logoSlider.slides.map((s) => ({ ...s })),
+      },
+    };
+  }
+
+  const rawWeather = raw.weather || ({} as Partial<StandbyWidgetSettings['weather']>);
+  const rawMeal = raw.meal || ({} as Partial<StandbyWidgetSettings['meal']>);
+  const rawSlider = raw.logoSlider || ({} as Partial<StandbyWidgetSettings['logoSlider']>);
+
+  const lat = Number(rawWeather.latitude);
+  const lon = Number(rawWeather.longitude);
+  const intervalSec = Number(rawSlider.intervalSeconds);
+
+  const sanitizedSlides = Array.isArray(rawSlider.slides)
+    ? rawSlider.slides
+        .filter((s) => s && typeof s === 'object')
+        .slice(0, 10)
+        .map((s, idx) => ({
+          id: typeof s.id === 'string' && s.id.trim() ? s.id.trim() : `slide_${idx + 1}`,
+          imageUrl: typeof s.imageUrl === 'string' ? s.imageUrl.trim() : '',
+          title: typeof s.title === 'string' ? s.title.trim() : '',
+          subtitle: typeof s.subtitle === 'string' ? s.subtitle.trim() : '',
+        }))
+        .filter((s) => s.imageUrl || s.title || s.subtitle)
+    : base.logoSlider.slides.map((s) => ({ ...s }));
+
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : base.enabled,
+    weather: {
+      enabled:
+        typeof rawWeather.enabled === 'boolean' ? rawWeather.enabled : base.weather.enabled,
+      locationName:
+        typeof rawWeather.locationName === 'string' && rawWeather.locationName.trim()
+          ? rawWeather.locationName.trim()
+          : base.weather.locationName,
+      latitude: Number.isFinite(lat) && lat >= -90 && lat <= 90 ? lat : base.weather.latitude,
+      longitude: Number.isFinite(lon) && lon >= -180 && lon <= 180 ? lon : base.weather.longitude,
+    },
+    meal: {
+      enabled: typeof rawMeal.enabled === 'boolean' ? rawMeal.enabled : base.meal.enabled,
+      schoolName: typeof rawMeal.schoolName === 'string' ? rawMeal.schoolName.trim() : '',
+      officeCode:
+        typeof rawMeal.officeCode === 'string' ? rawMeal.officeCode.trim().toUpperCase() : '',
+      schoolCode: typeof rawMeal.schoolCode === 'string' ? rawMeal.schoolCode.trim() : '',
+      neisApiKey: typeof rawMeal.neisApiKey === 'string' ? rawMeal.neisApiKey.trim() : '',
+      customLunchMenu:
+        typeof rawMeal.customLunchMenu === 'string' ? rawMeal.customLunchMenu : '',
+      customDinnerMenu:
+        typeof rawMeal.customDinnerMenu === 'string' ? rawMeal.customDinnerMenu : '',
+    },
+    logoSlider: {
+      enabled:
+        typeof rawSlider.enabled === 'boolean' ? rawSlider.enabled : base.logoSlider.enabled,
+      schoolName:
+        typeof rawSlider.schoolName === 'string' && rawSlider.schoolName.trim()
+          ? rawSlider.schoolName.trim()
+          : base.logoSlider.schoolName,
+      schoolMotto:
+        typeof rawSlider.schoolMotto === 'string'
+          ? rawSlider.schoolMotto.trim()
+          : base.logoSlider.schoolMotto,
+      intervalSeconds:
+        Number.isFinite(intervalSec) && intervalSec >= 3 && intervalSec <= 30
+          ? Math.round(intervalSec)
+          : base.logoSlider.intervalSeconds,
+      slides:
+        sanitizedSlides.length > 0
+          ? sanitizedSlides
+          : base.logoSlider.slides.map((s) => ({ ...s })),
+    },
+  };
+}
+
+export function loadLocalStandbyWidgetOverride(): StandbyWidgetSettings | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.STANDBY_WIDGETS_OVERRIDE);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StandbyWidgetSettings>;
+    return sanitizeStandbyWidgetSettings(parsed);
+  } catch {
+    return null;
+  }
+}
+
+export function saveLocalStandbyWidgetOverride(settings: StandbyWidgetSettings | null): void {
+  try {
+    if (!settings) {
+      localStorage.removeItem(STORAGE_KEYS.STANDBY_WIDGETS_OVERRIDE);
+    } else {
+      localStorage.setItem(
+        STORAGE_KEYS.STANDBY_WIDGETS_OVERRIDE,
+        JSON.stringify(sanitizeStandbyWidgetSettings(settings)),
+      );
     }
   } catch {
     // 무시

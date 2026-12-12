@@ -38,6 +38,46 @@ const DEFAULT_AUTO_EXPIRE_SCHEDULE_ = {
   fri: '15:30'
 };
 
+// 기본 대기 화면 중앙 위젯 설정 (날씨 · 학교 급식 · 학교 로고 슬라이더)
+const DEFAULT_STANDBY_WIDGETS_ = {
+  enabled: true,
+  weather: {
+    enabled: true,
+    locationName: '서울특별시',
+    latitude: 37.5665,
+    longitude: 126.978
+  },
+  meal: {
+    enabled: true,
+    schoolName: '',
+    officeCode: '',
+    schoolCode: '',
+    neisApiKey: '',
+    customLunchMenu: '',
+    customDinnerMenu: ''
+  },
+  logoSlider: {
+    enabled: true,
+    schoolName: '우리 학교 알림On',
+    schoolMotto: '바른 인성과 창의성을 갖춘 행복한 배움터',
+    intervalSeconds: 6,
+    slides: [
+      {
+        id: 'slide_default_emblem',
+        imageUrl: '/noti-logo.png',
+        title: '우리 학교 교표 · 엠블럼',
+        subtitle: '위젯 설정에서 학교 로고 이미지와 교훈 문구를 자유롭게 등록하세요'
+      },
+      {
+        id: 'slide_default_values',
+        imageUrl: '',
+        title: '오늘도 서로 배려하며 즐거운 하루',
+        subtitle: '수업 집중 · 안전 생활 · 친구 존중'
+      }
+    ]
+  }
+};
+
 /**
  * 초기 시트 생성 및 서식 초기화
  * Apps Script 에디터에서 최초 1회 직접 실행하거나, 자동 호출됩니다.
@@ -206,7 +246,15 @@ function ensureSystemSettingsSheet_(ss) {
     ['classPeriods', JSON.stringify(DEFAULT_CLASS_PERIODS_), '교시별 정규 수업 시정표 JSON'],
     ['autoExpireEnabled', 'TRUE', '하교 후 요일별 자동 공지 회수 활성화 여부'],
     ['autoExpireSchedule', JSON.stringify(DEFAULT_AUTO_EXPIRE_SCHEDULE_), '요일별 자동 공지 회수 시각 JSON (mon~fri)'],
-    ['lastAutoExpireDate', '', '마지막 자동 공지 회수 실행 일자 (KST yyyy-MM-dd)']
+    ['lastAutoExpireDate', '', '마지막 자동 공지 회수 실행 일자 (KST yyyy-MM-dd)'],
+    ['standbyWidgets', JSON.stringify(DEFAULT_STANDBY_WIDGETS_), '전자칠판 대기 화면 위젯 설정 JSON (날씨 · 급식 · 로고 슬라이더)'],
+    ['neisEnabled', 'TRUE', '나이스(NEIS) 급식 자동 연동 활성화 여부'],
+    ['neisOfficeCode', '', '나이스(NEIS) 시도교육청 코드 (예: B10 서울특별시교육청)'],
+    ['neisSchoolCode', '', '나이스(NEIS) 표준학교코드 7자리'],
+    ['neisSchoolName', '', '나이스(NEIS) 연동 학교명'],
+    ['neisApiKey', '', '나이스(NEIS) Open API 인증키 (선택)'],
+    ['widgetWeatherEnabled', 'TRUE', '대기 화면 날씨 위젯 표시 여부'],
+    ['widgetMealEnabled', 'TRUE', '대기 화면 급식 위젯 표시 여부']
   ];
 
   const rowsToAppend = [];
@@ -282,6 +330,77 @@ function sanitizeAutoExpireSchedule_(raw) {
   return result;
 }
 
+function sanitizeStandbyWidgets_(raw) {
+  let obj = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return JSON.parse(JSON.stringify(DEFAULT_STANDBY_WIDGETS_));
+    }
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (err) {
+      return JSON.parse(JSON.stringify(DEFAULT_STANDBY_WIDGETS_));
+    }
+  }
+  if (!obj || typeof obj !== 'object') {
+    return JSON.parse(JSON.stringify(DEFAULT_STANDBY_WIDGETS_));
+  }
+
+  const base = DEFAULT_STANDBY_WIDGETS_;
+  const w = obj.weather && typeof obj.weather === 'object' ? obj.weather : {};
+  const m = obj.meal && typeof obj.meal === 'object' ? obj.meal : {};
+  const l = obj.logoSlider && typeof obj.logoSlider === 'object' ? obj.logoSlider : {};
+
+  const lat = Number(w.latitude);
+  const lon = Number(w.longitude);
+  const intervalSec = Number(l.intervalSeconds);
+
+  const slides = [];
+  if (Array.isArray(l.slides)) {
+    for (let i = 0; i < l.slides.length && slides.length < 10; i++) {
+      const s = l.slides[i];
+      if (!s || typeof s !== 'object') continue;
+      const imageUrl = normalizeText_(s.imageUrl);
+      const title = normalizeText_(s.title);
+      const subtitle = normalizeText_(s.subtitle);
+      if (!imageUrl && !title && !subtitle) continue;
+      slides.push({
+        id: normalizeText_(s.id) || ('slide_' + (slides.length + 1)),
+        imageUrl: imageUrl,
+        title: title,
+        subtitle: subtitle
+      });
+    }
+  }
+
+  return {
+    enabled: obj.enabled !== undefined ? Boolean(obj.enabled) : base.enabled,
+    weather: {
+      enabled: w.enabled !== undefined ? Boolean(w.enabled) : base.weather.enabled,
+      locationName: normalizeText_(w.locationName) || base.weather.locationName,
+      latitude: isFinite(lat) && lat >= -90 && lat <= 90 ? lat : base.weather.latitude,
+      longitude: isFinite(lon) && lon >= -180 && lon <= 180 ? lon : base.weather.longitude
+    },
+    meal: {
+      enabled: m.enabled !== undefined ? Boolean(m.enabled) : base.meal.enabled,
+      schoolName: normalizeText_(m.schoolName),
+      officeCode: normalizeText_(m.officeCode).toUpperCase(),
+      schoolCode: normalizeText_(m.schoolCode),
+      neisApiKey: normalizeText_(m.neisApiKey),
+      customLunchMenu: m.customLunchMenu !== undefined && m.customLunchMenu !== null ? String(m.customLunchMenu) : '',
+      customDinnerMenu: m.customDinnerMenu !== undefined && m.customDinnerMenu !== null ? String(m.customDinnerMenu) : ''
+    },
+    logoSlider: {
+      enabled: l.enabled !== undefined ? Boolean(l.enabled) : base.logoSlider.enabled,
+      schoolName: normalizeText_(l.schoolName) || base.logoSlider.schoolName,
+      schoolMotto: l.schoolMotto !== undefined && l.schoolMotto !== null ? normalizeText_(l.schoolMotto) : base.logoSlider.schoolMotto,
+      intervalSeconds: isFinite(intervalSec) && intervalSec >= 3 && intervalSec <= 30 ? Math.round(intervalSec) : base.logoSlider.intervalSeconds,
+      slides: slides.length > 0 ? slides : base.logoSlider.slides.slice()
+    }
+  };
+}
+
 function readSystemSettings_(ss) {
   const sheet = ensureSystemSettingsSheet_(ss);
   const lastRow = sheet.getLastRow();
@@ -303,16 +422,51 @@ function readSystemSettings_(ss) {
   const autoExpireEnabled = map.autoExpireEnabled !== undefined ? toBool_(map.autoExpireEnabled) : true;
   const autoExpireSchedule = sanitizeAutoExpireSchedule_(map.autoExpireSchedule);
   const lastAutoExpireDate = normalizeText_(map.lastAutoExpireDate);
+  const standbyWidgets = sanitizeStandbyWidgets_(map.standbyWidgets);
 
-  return {
-    clientReloadToken: reloadToken,
-    examSilentMode: examSilentMode,
-    scheduleAutoSilent: scheduleAutoSilent,
-    classPeriods: classPeriods,
-    autoExpireEnabled: autoExpireEnabled,
-    autoExpireSchedule: autoExpireSchedule,
-    lastAutoExpireDate: lastAutoExpireDate
-  };
+  const neisOfficeCode = normalizeText_(map.neisOfficeCode).toUpperCase() || standbyWidgets.meal.officeCode || '';
+  const neisSchoolCode = normalizeText_(map.neisSchoolCode) || standbyWidgets.meal.schoolCode || '';
+  const neisSchoolName = normalizeText_(map.neisSchoolName) || standbyWidgets.meal.schoolName || '';
+  const neisApiKey = normalizeText_(map.neisApiKey) || standbyWidgets.meal.neisApiKey || '';
+  const widgetWeatherEnabled = map.widgetWeatherEnabled !== undefined
+    ? toBool_(map.widgetWeatherEnabled)
+    : standbyWidgets.weather.enabled;
+  const widgetMealEnabled = map.widgetMealEnabled !== undefined
+    ? toBool_(map.widgetMealEnabled)
+    : standbyWidgets.meal.enabled;
+  const neisEnabled = map.neisEnabled !== undefined
+    ? toBool_(map.neisEnabled)
+    : widgetMealEnabled;
+
+  standbyWidgets.weather.enabled = widgetWeatherEnabled;
+  standbyWidgets.meal.enabled = widgetMealEnabled;
+  standbyWidgets.meal.officeCode = neisOfficeCode;
+  standbyWidgets.meal.schoolCode = neisSchoolCode;
+  standbyWidgets.meal.schoolName = neisSchoolName;
+  standbyWidgets.meal.neisApiKey = neisApiKey;
+
+  const result = {};
+  Object.keys(map).forEach(function (k) {
+    result[k] = map[k];
+  });
+
+  result.clientReloadToken = reloadToken;
+  result.examSilentMode = examSilentMode;
+  result.scheduleAutoSilent = scheduleAutoSilent;
+  result.classPeriods = classPeriods;
+  result.autoExpireEnabled = autoExpireEnabled;
+  result.autoExpireSchedule = autoExpireSchedule;
+  result.lastAutoExpireDate = lastAutoExpireDate;
+  result.standbyWidgets = standbyWidgets;
+  result.neisEnabled = neisEnabled;
+  result.neisOfficeCode = neisOfficeCode;
+  result.neisSchoolCode = neisSchoolCode;
+  result.neisSchoolName = neisSchoolName;
+  result.neisApiKey = neisApiKey;
+  result.widgetWeatherEnabled = widgetWeatherEnabled;
+  result.widgetMealEnabled = widgetMealEnabled;
+
+  return result;
 }
 
 function upsertSystemSettings_(ss, patch) {
@@ -334,7 +488,15 @@ function upsertSystemSettings_(ss, patch) {
     classPeriods: '교시별 정규 수업 시정표 JSON',
     autoExpireEnabled: '하교 후 요일별 자동 공지 회수 활성화 여부',
     autoExpireSchedule: '요일별 자동 공지 회수 시각 JSON (mon~fri)',
-    lastAutoExpireDate: '마지막 자동 공지 회수 실행 일자 (KST yyyy-MM-dd)'
+    lastAutoExpireDate: '마지막 자동 공지 회수 실행 일자 (KST yyyy-MM-dd)',
+    standbyWidgets: '전자칠판 대기 화면 위젯 설정 JSON (날씨 · 급식 · 로고 슬라이더)',
+    neisEnabled: '나이스(NEIS) 급식 자동 연동 활성화 여부',
+    neisOfficeCode: '나이스(NEIS) 시도교육청 코드 (예: B10 서울특별시교육청)',
+    neisSchoolCode: '나이스(NEIS) 표준학교코드 7자리',
+    neisSchoolName: '나이스(NEIS) 연동 학교명',
+    neisApiKey: '나이스(NEIS) Open API 인증키 (선택)',
+    widgetWeatherEnabled: '대기 화면 날씨 위젯 표시 여부',
+    widgetMealEnabled: '대기 화면 급식 위젯 표시 여부'
   };
 
   Object.keys(patch).forEach(function (key) {
@@ -1034,6 +1196,43 @@ function doGet(e) {
       });
     }
 
+    if (action === 'neisSchoolSearch') {
+      const query = normalizeText_(params.query);
+      const settings = readSystemSettings_(ss);
+      const apiKey = normalizeText_(params.key) || settings.neisApiKey || '';
+      if (!query) {
+        return jsonOutput_({ ok: false, error: '검색할 학교명을 입력해 주세요.' });
+      }
+      let targetUrl = 'https://open.neis.go.kr/hub/schoolInfo?Type=json&pIndex=1&pSize=10&SCHUL_NM=' + encodeURIComponent(query);
+      if (apiKey) {
+        targetUrl += '&KEY=' + encodeURIComponent(apiKey);
+      }
+      const resp = UrlFetchApp.fetch(targetUrl, { muteHttpExceptions: true });
+      const neisJson = JSON.parse(resp.getContentText() || '{}');
+      return jsonOutput_({ ok: true, neisPayload: neisJson });
+    }
+
+    if (action === 'neisMealInfo') {
+      const settings = readSystemSettings_(ss);
+      const officeCode = normalizeText_(params.officeCode).toUpperCase() || settings.neisOfficeCode || '';
+      const schoolCode = normalizeText_(params.schoolCode) || settings.neisSchoolCode || '';
+      const ymd = normalizeText_(params.ymd) || Utilities.formatDate(now, 'Asia/Seoul', 'yyyyMMdd');
+      const apiKey = normalizeText_(params.key) || settings.neisApiKey || '';
+      if (!officeCode || !schoolCode || !ymd) {
+        return jsonOutput_({ ok: false, error: '교육청 코드, 학교 코드, 날짜가 필요합니다.' });
+      }
+      let targetUrl = 'https://open.neis.go.kr/hub/mealServiceDietInfo?Type=json&pIndex=1&pSize=5' +
+        '&ATPT_OFCDC_SC_CODE=' + encodeURIComponent(officeCode) +
+        '&SD_SCHUL_CODE=' + encodeURIComponent(schoolCode) +
+        '&MLSV_YMD=' + encodeURIComponent(ymd);
+      if (apiKey) {
+        targetUrl += '&KEY=' + encodeURIComponent(apiKey);
+      }
+      const resp = UrlFetchApp.fetch(targetUrl, { muteHttpExceptions: true });
+      const neisJson = JSON.parse(resp.getContentText() || '{}');
+      return jsonOutput_({ ok: true, neisPayload: neisJson });
+    }
+
     // 전자칠판 모드 (room 파라미터 기반)
     if (!room) {
       return jsonOutput_({
@@ -1122,7 +1321,7 @@ function doGet(e) {
       }
     }
 
-    // 4) 시스템 설정(원격 새로고침 토큰 · 무음 모드 · 시정표) 조회
+    // 4) 시스템 설정(원격 새로고침 토큰 · 무음 모드 · 시정표 · 위젯 · 급식 연동 전체) 조회
     const systemSettings = readSystemSettings_(ss);
 
     // 예약 공지 도래 및 만료 시에도 버전이 즉시 갱신되도록 유효 공지 목록 해시를 버전에 반영
@@ -2138,6 +2337,160 @@ function doPost(e) {
           ' 수:' + savedSettings.autoExpireSchedule.wed +
           ' 목:' + savedSettings.autoExpireSchedule.thu +
           ' 금:' + savedSettings.autoExpireSchedule.fri
+      );
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        systemSettings: savedSettings,
+        version: version
+      });
+    }
+
+    // 11) 전자칠판 대기 화면 위젯 및 NEIS 급식 설정 저장 (SUPER 전용)
+    if (action === 'updateWidgetSettings') {
+      const superAuth = verifySession_(ss, payload.authToken, ['SUPER']);
+      if (!superAuth.ok) {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 대기 화면 위젯 및 급식 설정을 변경할 수 있습니다.' });
+      }
+
+      const currentSettings = readSystemSettings_(ss);
+      const baseWidgets = payload.standbyWidgets && typeof payload.standbyWidgets === 'object'
+        ? payload.standbyWidgets
+        : currentSettings.standbyWidgets;
+      const cleanedWidgets = sanitizeStandbyWidgets_(baseWidgets);
+
+      const widgetWeatherEnabled = payload.widgetWeatherEnabled !== undefined
+        ? toBool_(payload.widgetWeatherEnabled)
+        : cleanedWidgets.weather.enabled;
+      const widgetMealEnabled = payload.widgetMealEnabled !== undefined
+        ? toBool_(payload.widgetMealEnabled)
+        : cleanedWidgets.meal.enabled;
+      const neisEnabled = payload.neisEnabled !== undefined
+        ? toBool_(payload.neisEnabled)
+        : widgetMealEnabled;
+
+      const nextOfficeCode = payload.neisOfficeCode !== undefined
+        ? normalizeText_(payload.neisOfficeCode).toUpperCase()
+        : cleanedWidgets.meal.officeCode;
+      const nextSchoolCode = payload.neisSchoolCode !== undefined
+        ? normalizeText_(payload.neisSchoolCode)
+        : cleanedWidgets.meal.schoolCode;
+      const nextSchoolName = payload.neisSchoolName !== undefined
+        ? normalizeText_(payload.neisSchoolName)
+        : cleanedWidgets.meal.schoolName;
+      const nextApiKey = payload.neisApiKey !== undefined
+        ? normalizeText_(payload.neisApiKey)
+        : cleanedWidgets.meal.neisApiKey;
+
+      cleanedWidgets.weather.enabled = widgetWeatherEnabled;
+      cleanedWidgets.meal.enabled = widgetMealEnabled;
+      cleanedWidgets.meal.officeCode = nextOfficeCode;
+      cleanedWidgets.meal.schoolCode = nextSchoolCode;
+      cleanedWidgets.meal.schoolName = nextSchoolName;
+      cleanedWidgets.meal.neisApiKey = nextApiKey;
+
+      if (JSON.stringify(cleanedWidgets).length > 48000) {
+        return jsonOutput_({ ok: false, error: '위젯 설정 데이터가 Google 시트 저장 한도를 초과했습니다.' });
+      }
+
+      const patch = {
+        standbyWidgets: cleanedWidgets,
+        neisEnabled: neisEnabled,
+        neisOfficeCode: nextOfficeCode,
+        neisSchoolCode: nextSchoolCode,
+        neisSchoolName: nextSchoolName,
+        neisApiKey: nextApiKey,
+        widgetWeatherEnabled: widgetWeatherEnabled,
+        widgetMealEnabled: widgetMealEnabled
+      };
+
+      const extraKeys = Object.keys(payload);
+      for (let i = 0; i < extraKeys.length; i++) {
+        const k = extraKeys[i];
+        if (
+          k === 'action' ||
+          k === 'authToken' ||
+          k === 'standbyWidgets' ||
+          patch[k] !== undefined
+        ) {
+          continue;
+        }
+        if (k.indexOf('neis') === 0 || k.indexOf('widget') === 0) {
+          patch[k] = payload[k];
+        }
+      }
+
+      upsertSystemSettings_(ss, patch);
+      const savedSettings = readSystemSettings_(ss);
+
+      writeAuditLog_(
+        ss,
+        actor,
+        '위젯급식설정변경',
+        '-',
+        '대기 화면 위젯 및 NEIS 급식 설정 변경',
+        'ALL',
+        '전체표시: ' + (cleanedWidgets.enabled ? 'ON' : 'OFF') +
+          ' · 날씨: ' + (widgetWeatherEnabled ? cleanedWidgets.weather.locationName : 'OFF') +
+          ' · 급식: ' + (widgetMealEnabled ? (nextSchoolName || nextSchoolCode || '연동대기') : 'OFF') +
+          ' · NEIS연동: ' + (neisEnabled ? 'ON' : 'OFF') +
+          (nextOfficeCode && nextSchoolCode ? ' (' + nextOfficeCode + '/' + nextSchoolCode + ')' : '')
+      );
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        systemSettings: savedSettings,
+        version: version
+      });
+    }
+
+    // 12) NEIS 급식 연동 설정 단독 저장 (SUPER 전용)
+    if (action === 'updateNeisSettings') {
+      const superAuth = verifySession_(ss, payload.authToken, ['SUPER']);
+      if (!superAuth.ok) {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 NEIS 급식 연동 설정을 변경할 수 있습니다.' });
+      }
+
+      const currentSettings = readSystemSettings_(ss);
+      const nextWidgets = sanitizeStandbyWidgets_(currentSettings.standbyWidgets);
+      const officeCode = normalizeText_(payload.neisOfficeCode).toUpperCase();
+      const schoolCode = normalizeText_(payload.neisSchoolCode);
+      const apiKey = payload.neisApiKey !== undefined ? normalizeText_(payload.neisApiKey) : currentSettings.neisApiKey;
+      const schoolName = payload.neisSchoolName !== undefined
+        ? normalizeText_(payload.neisSchoolName)
+        : (payload.schoolName !== undefined ? normalizeText_(payload.schoolName) : nextWidgets.meal.schoolName);
+
+      nextWidgets.meal.officeCode = officeCode;
+      nextWidgets.meal.schoolCode = schoolCode;
+      nextWidgets.meal.neisApiKey = apiKey;
+      nextWidgets.meal.schoolName = schoolName;
+      if (payload.mealEnabled !== undefined) {
+        nextWidgets.meal.enabled = Boolean(payload.mealEnabled);
+      } else if (officeCode && schoolCode) {
+        nextWidgets.enabled = true;
+        nextWidgets.meal.enabled = true;
+      }
+      const neisEnabled = payload.neisEnabled !== undefined ? toBool_(payload.neisEnabled) : nextWidgets.meal.enabled;
+
+      upsertSystemSettings_(ss, {
+        standbyWidgets: nextWidgets,
+        neisEnabled: neisEnabled,
+        neisOfficeCode: officeCode,
+        neisSchoolCode: schoolCode,
+        neisSchoolName: schoolName,
+        neisApiKey: apiKey,
+        widgetMealEnabled: nextWidgets.meal.enabled
+      });
+      const savedSettings = readSystemSettings_(ss);
+
+      writeAuditLog_(
+        ss,
+        actor,
+        '위젯급식설정변경',
+        '-',
+        'NEIS 급식 연동 설정 저장',
+        'ALL',
+        '학교: ' + (schoolName || '-') + ' (' + (officeCode || '-') + '/' + (schoolCode || '-') + ')'
       );
       const version = bumpVersion_();
       return jsonOutput_({

@@ -11,6 +11,7 @@ import type {
   PublicRoomsResponse,
   PublicStaffListResponse,
   ResolveUserEntryResponse,
+  StandbyWidgetSettings,
   SystemSettings,
   UserRole,
   UsersResponse,
@@ -444,4 +445,81 @@ export async function updateAutoExpireSchedule(
     authToken,
     ...params,
   });
+}
+
+export async function updateWidgetSettings(
+  gasUrl: string,
+  authToken: string,
+  standbyWidgets: StandbyWidgetSettings,
+) {
+  return postJsonGas<{
+    ok: boolean;
+    systemSettings: SystemSettings;
+    version: string;
+  }>(gasUrl, {
+    action: 'updateWidgetSettings',
+    authToken,
+    standbyWidgets,
+    neisEnabled: standbyWidgets.meal.enabled,
+    neisOfficeCode: standbyWidgets.meal.officeCode,
+    neisSchoolCode: standbyWidgets.meal.schoolCode,
+    neisSchoolName: standbyWidgets.meal.schoolName,
+    neisApiKey: standbyWidgets.meal.neisApiKey || '',
+    widgetWeatherEnabled: standbyWidgets.weather.enabled,
+    widgetMealEnabled: standbyWidgets.meal.enabled,
+  });
+}
+
+export async function updateNeisSettings(
+  gasUrl: string,
+  authToken: string,
+  params: {
+    neisOfficeCode: string;
+    neisSchoolCode: string;
+    neisApiKey?: string;
+    schoolName?: string;
+    mealEnabled?: boolean;
+  },
+) {
+  return postJsonGas<{
+    ok: boolean;
+    systemSettings: SystemSettings;
+    version: string;
+  }>(gasUrl, {
+    action: 'updateNeisSettings',
+    authToken,
+    ...params,
+  });
+}
+
+export async function searchNeisSchoolsViaGas(
+  gasUrl: string,
+  schoolName: string,
+  neisApiKey?: string,
+) {
+  const url = buildGetUrl(gasUrl, {
+    action: 'neisSchoolSearch',
+    query: schoolName.trim(),
+    ...(neisApiKey?.trim() ? { key: neisApiKey.trim() } : {}),
+  });
+  return fetchJsonGet<{ ok: boolean; neisPayload: unknown }>(url);
+}
+
+export async function fetchNeisMealsViaGas(
+  gasUrl: string,
+  params: {
+    officeCode: string;
+    schoolCode: string;
+    ymd: string;
+    neisApiKey?: string;
+  },
+) {
+  const url = buildGetUrl(gasUrl, {
+    action: 'neisMealInfo',
+    officeCode: params.officeCode.trim(),
+    schoolCode: params.schoolCode.trim(),
+    ymd: params.ymd,
+    ...(params.neisApiKey?.trim() ? { key: params.neisApiKey.trim() } : {}),
+  });
+  return fetchJsonGet<{ ok: boolean; neisPayload: unknown }>(url);
 }

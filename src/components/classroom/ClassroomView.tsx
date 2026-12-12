@@ -3,19 +3,18 @@ import {
   AlertCircle,
   Bell,
   ClipboardList,
-  RefreshCw,
   Settings,
-  ShieldCheck,
-  Volume2,
   Wifi,
   WifiOff,
 } from 'lucide-react';
 import {
+  DEFAULT_STANDBY_WIDGETS,
   DEFAULT_SYSTEM_SETTINGS,
   POLL_INTERVAL_MS,
   STORAGE_KEYS,
   getFixedRoom,
   getStoredGasUrl,
+  sanitizeStandbyWidgetSettings,
   saveFixedRoom,
 } from '../../constants/config';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
@@ -30,10 +29,8 @@ import {
   isNoticeExpired,
   isSameLocalDay,
 } from '../../utils/date';
-import { isCleanGradeClassCode } from '../../utils/room';
 import { evaluateNoticeSilence, findActiveClassPeriod } from '../../utils/schedule';
 import {
-  isAudioReady,
   playNoticeChime,
   speakNoticeText,
   stopSpeaking,
@@ -41,10 +38,10 @@ import {
 } from '../../utils/sound';
 import { BrandLogo } from '../common/BrandLogo';
 import { Footer } from '../common/Footer';
-import { PWAInstallButton } from '../common/PWAInstallButton';
 import { AckedNoticesModal } from './AckedNoticesModal';
 import { NoticeOverlay } from './NoticeOverlay';
 import { RoomChangeLockModal } from './RoomChangeLockModal';
+import { StandbyWidgetsSection } from './StandbyWidgetsSection';
 
 interface ClassroomViewProps {
   roomCode: string;
@@ -122,7 +119,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
   const [isAckSubmitting, setIsAckSubmitting] = useState(false);
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(DEFAULT_SYSTEM_SETTINGS);
 
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+  const [soundEnabled] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.SOUND_ENABLED);
       return saved === null ? true : saved === 'true';
@@ -130,14 +127,6 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
       return true;
     }
   });
-  const [ttsEnabled, setTtsEnabled] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(STORAGE_KEYS.TTS_ENABLED) === 'true';
-    } catch {
-      return false;
-    }
-  });
-  const [audioUnlocked, setAudioUnlocked] = useState<boolean>(() => isAudioReady());
 
   const lastVersionRef = useRef<string>('');
   const playedNoticeIdsRef = useRef<Set<string>>(new Set());
@@ -153,10 +142,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
   // 첫 터치/클릭 시 Web Audio API 컨텍스트 자동 활성화
   useEffect(() => {
     const handleUnlock = async () => {
-      const ok = await unlockAudioContext();
-      if (ok) {
-        setAudioUnlocked(true);
-      }
+      await unlockAudioContext();
     };
     window.addEventListener('pointerdown', handleUnlock, { passive: true });
     window.addEventListener('keydown', handleUnlock, { passive: true });
@@ -376,49 +362,19 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
       return;
     }
 
-    void playNoticeChime(currentAlertNotice.type).then((played) => {
-      if (played) setAudioUnlocked(true);
-    });
-    if (ttsEnabled) {
-      speakNoticeText(
-        currentAlertNotice.type,
-        currentAlertNotice.title,
-        currentAlertNotice.content,
-      );
-    }
-  }, [currentAlertNotice, soundEnabled, ttsEnabled, systemSettings]);
-
-  const handleToggleSound = async () => {
-    const next = !soundEnabled;
-    setSoundEnabled(next);
+    void playNoticeChime(currentAlertNotice.type);
     try {
-      localStorage.setItem(STORAGE_KEYS.SOUND_ENABLED, String(next));
-    } catch {
-      // 무시
-    }
-    if (next) {
-      const ok = await unlockAudioContext();
-      setAudioUnlocked(ok);
-      if (!systemSettings.examSilentMode) {
-        void playNoticeChime('일반안내');
+      if (localStorage.getItem(STORAGE_KEYS.TTS_ENABLED) === 'true') {
+        speakNoticeText(
+          currentAlertNotice.type,
+          currentAlertNotice.title,
+          currentAlertNotice.content,
+        );
       }
-    } else {
-      stopSpeaking();
-    }
-  };
-
-  const handleToggleTts = () => {
-    const next = !ttsEnabled;
-    setTtsEnabled(next);
-    try {
-      localStorage.setItem(STORAGE_KEYS.TTS_ENABLED, String(next));
     } catch {
       // 무시
     }
-    if (!next) {
-      stopSpeaking();
-    }
-  };
+  }, [currentAlertNotice, soundEnabled, systemSettings]);
 
   const handleAcknowledge = async (noticeId: string) => {
     stopSpeaking();
@@ -452,6 +408,35 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
     ? `${roomInfo.roomName} 전자칠판`
     : `${roomCode} 교실`;
 
+  const effectiveStandbyWidgets = useMemo(() => {
+    const base = sanitizeStandbyWidgetSettings(
+      systemSettings.standbyWidgets || DEFAULT_STANDBY_WIDGETS,
+    );
+    return {
+      ...base,
+      weather: {
+        ...base.weather,
+        enabled:
+          systemSettings.widgetWeatherEnabled !== undefined
+            ? Boolean(systemSettings.widgetWeatherEnabled)
+            : base.weather.enabled,
+      },
+      meal: {
+        ...base.meal,
+        enabled:
+          systemSettings.widgetMealEnabled !== undefined
+            ? Boolean(systemSettings.widgetMealEnabled)
+            : base.meal.enabled,
+        schoolName:
+          base.meal.schoolName || (systemSettings.neisSchoolName || '').trim(),
+        officeCode:
+          base.meal.officeCode || (systemSettings.neisOfficeCode || '').trim().toUpperCase(),
+        schoolCode: base.meal.schoolCode || (systemSettings.neisSchoolCode || '').trim(),
+        neisApiKey: base.meal.neisApiKey || (systemSettings.neisApiKey || '').trim(),
+      },
+    };
+  }, [systemSettings]);
+
   return (
     <div className="min-h-screen flex flex-col bg-[#0B1120] text-slate-100 overflow-x-hidden">
       {/* 상단 상태바 */}
@@ -465,12 +450,6 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
               <span className="truncate text-sm sm:text-base font-bold text-white">
                 {roomDisplayTitle}
               </span>
-              {isCleanGradeClassCode(roomInfo.roomCode) &&
-                roomInfo.roomName !== roomInfo.roomCode && (
-                  <span className="hidden sm:inline text-xs font-mono-tabular text-slate-400 whitespace-nowrap shrink-0">
-                    · {roomInfo.roomCode}
-                  </span>
-                )}
               <button
                 type="button"
                 onClick={() => setIsRoomChangeModalOpen(true)}
@@ -483,8 +462,8 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
             </div>
           </div>
 
-          {/* 우측: GAS 연결 상태 + 알림음 토글 + 앱 설치 + TTS 토글 */}
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0">
+          {/* 우측: GAS 연결 상태 + 무음/알림 상태 표시 (읽기 전용) */}
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0 select-none">
             <div className="hidden md:flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0">
               {!isOnline || connectionState === 'error' ? (
                 <span className="inline-flex items-center gap-1.5 text-rose-400">
@@ -506,50 +485,27 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
 
             {systemSettings.examSilentMode ? (
               <span
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/50 bg-rose-500/20 px-3 py-1.5 text-xs font-bold text-rose-200 whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-bold text-rose-200 whitespace-nowrap shrink-0"
                 title="시험 기간 전체 무음 모드가 활성화되어 긴급공지를 포함한 모든 알림음이 울리지 않습니다."
               >
                 🔇 시험기간 무음
               </span>
             ) : systemSettings.scheduleAutoSilent && activeClassPeriod ? (
-              <button
-                type="button"
-                onClick={() => void handleToggleSound()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/20 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                title={`${activeClassPeriod.label} (${activeClassPeriod.start}~${activeClassPeriod.end}) 수업 시간 자동 무음 적용 중 · 일반 공지는 무음으로 표시되고 긴급공지만 알림음이 울립니다.`}
+              <span
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200 whitespace-nowrap shrink-0"
+                title={`${activeClassPeriod.label} (${activeClassPeriod.start}~${activeClassPeriod.end}) 수업 시간 자동 무음 적용 중`}
               >
-                <span>🔕 수업중 무음</span>
-                {!soundEnabled && <span className="text-[11px] opacity-80">(OFF)</span>}
-              </button>
+                🔕 수업중 무음
+              </span>
             ) : (
-              <button
-                type="button"
-                onClick={() => void handleToggleSound()}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  soundEnabled
-                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25'
-                    : 'border-slate-700 bg-slate-800 text-slate-400 hover:text-slate-200'
+              <span
+                className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
+                  soundEnabled ? 'text-slate-400' : 'text-slate-500'
                 }`}
-                title="알림 효과음 켜기/끄기"
               >
-                <span>{soundEnabled ? '🔊 알림음 ON' : '🔇 알림음 OFF'}</span>
-              </button>
+                {soundEnabled ? '🔊 알림음 활성' : '🔇 알림음 꺼짐'}
+              </span>
             )}
-
-            <PWAInstallButton variant="dark" label="앱 설치" />
-
-            <button
-              type="button"
-              onClick={handleToggleTts}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                ttsEnabled
-                  ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25'
-                  : 'border-slate-700 bg-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-              title="음성 읽기(TTS) 켜기/끄기"
-            >
-              TTS {ttsEnabled ? 'ON' : 'OFF'}
-            </button>
           </div>
         </div>
       </header>
@@ -582,78 +538,46 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
           </div>
         )}
 
-        {/* 중앙 초대형 시계 & 날짜 */}
-        <section className="my-auto flex flex-col items-center justify-center text-center py-8 sm:py-12">
-          <p className="text-sm sm:text-base font-medium text-slate-400">
-            {roomInfo.registered ? roomInfo.roomName : `교실 ${roomCode}`}
-          </p>
-
+        {/* 중앙 초대형 시계 & 날짜 + 2열 위젯 영역 */}
+        <section className="my-auto flex flex-col items-center justify-center text-center py-4 sm:py-6">
           <div
-            className="mt-4 font-mono-tabular font-bold tracking-tight text-white select-none leading-none"
-            style={{ fontSize: 'clamp(4rem, 11vw, 8.75rem)' }}
+            className="font-mono-tabular font-bold tracking-tight text-white select-none leading-none"
+            style={{ fontSize: 'clamp(3.25rem, 8.5vw, 7rem)' }}
           >
             {formatClockHMS(now)}
           </div>
 
-          <p className="mt-4 font-display text-xl sm:text-3xl font-semibold text-slate-300 [text-wrap:balance]">
+          <p className="mt-3 font-display text-lg sm:text-2xl font-semibold text-slate-300 [text-wrap:balance]">
             {formatKoreanDateFull(now)}
           </p>
 
-          <p className="mt-4 text-sm text-slate-400">
-            현재 확인하지 않은 긴급 또는 신규 공지가 없습니다. 평상시 수업 대기 화면이 유지됩니다.
-          </p>
+          <StandbyWidgetsSection settings={effectiveStandbyWidgets} gasUrl={gasUrl} />
 
-          {/* 제어 컨트롤 스트립 */}
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          {/* 하단 상태 표시 (읽기 전용 텍스트) */}
+          <div className="mt-7 flex flex-col items-center justify-center gap-3 select-none">
             {validAckedNotices.length > 0 && (
               <button
                 type="button"
                 onClick={() => setIsAckedListOpen(true)}
-                className="inline-flex items-center gap-2 rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 py-2.5 text-xs sm:text-sm font-bold text-amber-200 hover:bg-amber-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 py-2 text-xs sm:text-sm font-bold text-amber-200 hover:bg-amber-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ClipboardList className="h-4 w-4 text-amber-300" />
                 확인 완료 공지 다시 보기 ({validAckedNotices.length}건)
               </button>
             )}
 
-            {wakeLock.supported && (
-              <button
-                type="button"
-                onClick={wakeLock.toggle}
-                className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  wakeLock.enabled
-                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
-                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
-                }`}
-              >
-                <ShieldCheck className="h-4 w-4" />
-                화면 꺼짐 방지 {wakeLock.enabled ? (wakeLock.active ? '작동 중' : '대기') : '꺼짐'}
-              </button>
-            )}
-
-            <button
-              type="button"
-              disabled={isSyncing || !gasUrl}
-              onClick={() => void triggerManualSync()}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <RefreshCw className={`h-4 w-4 ${isSyncing ? 'animate-spin' : ''}`} />
-              {lastSyncAt ? `최근 확인 ${lastSyncAt}` : '즉시 동기화'}
-            </button>
-
-            {soundEnabled && !audioUnlocked && !systemSettings.examSilentMode && (
-              <button
-                type="button"
-                onClick={async () => {
-                  const ok = await unlockAudioContext();
-                  setAudioUnlocked(ok);
-                  if (ok && !systemSettings.examSilentMode) void playNoticeChime('일반안내');
-                }}
-                className="inline-flex items-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/15 px-4 py-2.5 text-xs sm:text-sm font-semibold text-sky-300 hover:bg-sky-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Volume2 className="h-4 w-4" />
-                스피커 사운드 테스트/활성화
-              </button>
+            {(wakeLock.supported || lastSyncAt) && (
+              <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs text-slate-500 font-mono-tabular">
+                {wakeLock.supported && (
+                  <span>
+                    화면 꺼짐 방지 {wakeLock.enabled ? (wakeLock.active ? '작동 중' : '대기') : '꺼짐'}
+                  </span>
+                )}
+                {wakeLock.supported && lastSyncAt && <span aria-hidden="true">·</span>}
+                {lastSyncAt && (
+                  <span>{isSyncing ? '동기화 중...' : `최근 확인 ${lastSyncAt}`}</span>
+                )}
+              </div>
             )}
           </div>
         </section>

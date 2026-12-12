@@ -40,6 +40,7 @@ import {
   triggerGlobalReload,
   updateAutoExpireSchedule,
   updateSilentSettings,
+  updateWidgetSettings,
 } from '../../services/gasApi';
 import type {
   AckLog,
@@ -52,6 +53,7 @@ import type {
   Notice,
   NoticeType,
   ParsedBoardInput,
+  StandbyWidgetSettings,
   SystemSettings,
   UserRole,
 } from '../../types';
@@ -70,6 +72,7 @@ import { LiveBoardPreview, type NoticeDraftPreview } from './LiveBoardPreview';
 import { NoticeComposer } from './NoticeComposer';
 import { NoticeHistoryList } from './NoticeHistoryList';
 import { RemoteControlPanel } from './RemoteControlPanel';
+import { StandbyWidgetSettingsCard } from './StandbyWidgetSettingsCard';
 import { UserManagerTab } from './UserManagerTab';
 
 interface AdminDashboardProps {
@@ -558,6 +561,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleUpdateWidgetSettings = async (standbyWidgets: StandbyWidgetSettings) => {
+    const currentUrl = getStoredGasUrl();
+    if (!currentUrl) return;
+    try {
+      const res = await updateWidgetSettings(currentUrl, authToken, standbyWidgets);
+      if (res.systemSettings) {
+        setSystemSettings(res.systemSettings);
+      }
+      showToast(
+        'success',
+        '전 교실 대기 화면 위젯 설정이 저장되었습니다. (최대 20초 이내 일괄 반영)',
+      );
+      void loadAdminData();
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      showToast('error', err instanceof Error ? err.message : '대기 화면 위젯 설정 저장에 실패했습니다.');
+      throw err;
+    }
+  };
+
   const effectiveDisplayRole: UserRole =
     isSystemPortal
       ? 'SUPER'
@@ -863,6 +886,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   settings={systemSettings}
                   disabled={!gasUrl}
                   onSave={handleUpdateAutoExpireSchedule}
+                />
+              )}
+
+              {isSuperAdmin && (
+                <StandbyWidgetSettingsCard
+                  settings={systemSettings}
+                  disabled={!gasUrl}
+                  onSave={handleUpdateWidgetSettings}
                 />
               )}
 

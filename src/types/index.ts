@@ -100,6 +100,7 @@ export type AuditActionType =
   | '자동일괄회수'
   | '무음설정변경'
   | '자동회수설정변경'
+  | '위젯설정변경'
   | 'PIN변경'
   | string;
 
@@ -113,6 +114,45 @@ export type WeekdayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri';
 
 export type AutoExpireSchedule = Record<WeekdayKey, string>; // 'HH:MM'
 
+export interface SchoolLogoSlideItem {
+  id: string;
+  imageUrl: string;
+  title: string;
+  subtitle?: string;
+}
+
+export interface WeatherWidgetConfig {
+  enabled: boolean;
+  locationName: string;
+  latitude: number;
+  longitude: number;
+}
+
+export interface MealWidgetConfig {
+  enabled: boolean;
+  schoolName: string;
+  officeCode: string;
+  schoolCode: string;
+  neisApiKey?: string;
+  customLunchMenu?: string;
+  customDinnerMenu?: string;
+}
+
+export interface LogoSliderWidgetConfig {
+  enabled: boolean;
+  schoolName: string;
+  schoolMotto: string;
+  intervalSeconds: number;
+  slides: SchoolLogoSlideItem[];
+}
+
+export interface StandbyWidgetSettings {
+  enabled: boolean;
+  weather: WeatherWidgetConfig;
+  meal: MealWidgetConfig;
+  logoSlider: LogoSliderWidgetConfig;
+}
+
 export interface SystemSettings {
   clientReloadToken: string;
   examSilentMode: boolean;
@@ -121,6 +161,14 @@ export interface SystemSettings {
   autoExpireEnabled: boolean;
   autoExpireSchedule: AutoExpireSchedule;
   lastAutoExpireDate?: string;
+  standbyWidgets?: StandbyWidgetSettings;
+  neisEnabled?: boolean;
+  neisOfficeCode?: string;
+  neisSchoolCode?: string;
+  neisSchoolName?: string;
+  neisApiKey?: string;
+  widgetWeatherEnabled?: boolean;
+  widgetMealEnabled?: boolean;
 }
 
 export interface AuditLog {
