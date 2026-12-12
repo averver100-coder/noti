@@ -104,19 +104,21 @@ export function matchesBoardSearch(
 }
 
 /**
- * 교실명 표기 통일:
- * - '3학년1반', '3학년  1반' → '3학년 1반' (학년과 반 사이 공백 1칸)
- * - '3-1' 단독 코드 폴백인 경우 '3학년 1반'으로 변환
+ * 교실명 표기 통일 (formatClassName):
+ * - '1학년2반', '2학년5반', '3학년  1반' → '1학년 2반', '2학년 5반', '3학년 1반' (학년과 반 사이 공백 1칸)
+ * - '1-2', '3-1' 단독 코드 폴백인 경우 '1학년 2반', '3학년 1반'으로 변환
  */
-export function formatRoomNameDisplay(raw: string): string {
+export function formatClassName(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  const codeOnlyMatch = trimmed.match(/^(\d{1,2})-(\d{1,2})$/);
+  const codeOnlyMatch = trimmed.match(/^(\d{1,2})\s*-\s*(\d{1,2})(?:\s*반)?$/);
   if (codeOnlyMatch) {
     return `${codeOnlyMatch[1]}학년 ${codeOnlyMatch[2]}반`;
   }
   return trimmed.replace(/(\d{1,2})\s*학년\s*(\d{1,2})\s*반/g, '$1학년 $2반');
 }
+
+export const formatRoomNameDisplay = formatClassName;
 
 /**
  * 공지 대상 문자열('ALL' 또는 '005,006,3-1')을 교실/특별실 이름 목록으로 변환

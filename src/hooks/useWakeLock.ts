@@ -1,32 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { STORAGE_KEYS } from '../constants/config';
 
-export function useWakeLock() {
+export function useWakeLock(enabled = true) {
   const [supported] = useState<boolean>(
     () => typeof navigator !== 'undefined' && 'wakeLock' in navigator,
   );
-  const [enabled, setEnabled] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEYS.WAKE_LOCK_ENABLED);
-      return saved === null ? true : saved === 'true';
-    } catch {
-      return true;
-    }
-  });
   const [active, setActive] = useState(false);
   const sentinelRef = useRef<WakeLockSentinel | null>(null);
+  const enabledRef = useRef<boolean>(enabled);
+  enabledRef.current = enabled;
 
   const requestLock = useCallback(async () => {
-    if (!supported || document.visibilityState !== 'visible') return;
+    if (!supported || !enabledRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     try {
       if (sentinelRef.current && !sentinelRef.current.released) {
         setActive(true);
         return;
       }
       const sentinel = await navigator.wakeLock.request('screen');
+      if (!enabledRef.current) {
+        try {
+          await sentinel.release();
+        } catch {
+          // 무시
+        }
+        sentinelRef.current = null;
+        setActive(false);
+        return;
+      }
       sentinelRef.current = sentinel;
       setActive(true);
       sentinel.addEventListener('release', () => {
+        if (sentinelRef.current === sentinel) {
+          sentinelRef.current = null;
+        }
         setActive(false);
       });
     } catch {
@@ -35,25 +42,20 @@ export function useWakeLock() {
   }, [supported]);
 
   const releaseLock = useCallback(async () => {
+    const sentinel = sentinelRef.current;
+    sentinelRef.current = null;
     try {
-      if (sentinelRef.current && !sentinelRef.current.released) {
-        await sentinelRef.current.release();
+      if (sentinel && !sentinel.released) {
+        await sentinel.release();
       }
     } catch {
       // 무시
     } finally {
-      sentinelRef.current = null;
       setActive(false);
     }
   }, []);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.WAKE_LOCK_ENABLED, String(enabled));
-    } catch {
-      // 무시
-    }
-
     if (enabled) {
       void requestLock();
     } else {
@@ -62,21 +64,31 @@ export function useWakeLock() {
   }, [enabled, requestLock, releaseLock]);
 
   useEffect(() => {
-    const handleVisibility = () => {
-      if (enabled && document.visibilityState === 'visible') {
-        void requestLock();
+    if (!supported || !enabled) {
+      return undefined;
+    }
+
+    const ensureLock = () => {
+      if (enabledRef.current && document.visibilityState === 'visible') {
+        if (!sentinelRef.current || sentinelRef.current.released) {
+          void requestLock();
+        }
       }
     };
-    document.addEventListener('visibilitychange', handleVisibility);
+
+    document.addEventListener('visibilitychange', ensureLock);
+    window.addEventListener('pointerdown', ensureLock, { passive: true });
+    window.addEventListener('click', ensureLock, { passive: true });
+    window.addEventListener('keydown', ensureLock, { passive: true });
+
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
+      document.removeEventListener('visibilitychange', ensureLock);
+      window.removeEventListener('pointerdown', ensureLock);
+      window.removeEventListener('click', ensureLock);
+      window.removeEventListener('keydown', ensureLock);
       void releaseLock();
     };
-  }, [enabled, requestLock, releaseLock]);
+  }, [supported, enabled, requestLock, releaseLock]);
 
-  const toggle = useCallback(() => {
-    setEnabled((prev) => !prev);
-  }, []);
-
-  return { supported, enabled, active, toggle };
+  return { supported, enabled, active };
 }

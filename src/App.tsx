@@ -23,6 +23,7 @@ import {
 } from './constants/config';
 import { logoutUser } from './services/gasApi';
 import type { AuthSession, AuthUser } from './types';
+import { formatClassName } from './utils/room';
 
 type AppViewMode =
   | 'hub'
@@ -368,7 +369,7 @@ export default function App() {
   const fixedRoomForBack = getFixedRoom();
   const fixedRoomNameForBack = getFixedRoomName();
   const loginBackLabel = fixedRoomForBack
-    ? `${fixedRoomNameForBack || fixedRoomForBack} 전자칠판으로 돌아가기`
+    ? `${formatClassName(fixedRoomNameForBack || fixedRoomForBack)} 전자칠판으로 돌아가기`
     : '알림On 시작 화면으로 돌아가기';
 
   return (

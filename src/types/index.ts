@@ -157,6 +157,7 @@ export interface SystemSettings {
   clientReloadToken: string;
   examSilentMode: boolean;
   scheduleAutoSilent: boolean;
+  keepScreenAwake?: boolean;
   classPeriods: ClassPeriod[];
   autoExpireEnabled: boolean;
   autoExpireSchedule: AutoExpireSchedule;

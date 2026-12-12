@@ -414,6 +414,7 @@ export async function updateSilentSettings(
   params: {
     examSilentMode?: boolean;
     scheduleAutoSilent?: boolean;
+    keepScreenAwake?: boolean;
     classPeriods?: ClassPeriod[];
   },
 ) {

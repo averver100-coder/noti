@@ -17,6 +17,7 @@ import { classifyBoardConnection } from './BoardConnectionBadge';
 interface BoardManagerTabProps {
   boards: BoardDevice[];
   loading: boolean;
+  isSuperAdmin?: boolean;
   onRefresh: () => void;
   onOpenIPassModal: () => void;
   onDeleteBoard: (roomCode: string) => Promise<void>;
@@ -26,6 +27,7 @@ interface BoardManagerTabProps {
 export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
   boards,
   loading,
+  isSuperAdmin = true,
   onRefresh,
   onOpenIPassModal,
   onDeleteBoard,
@@ -170,14 +172,16 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
               새로고침
             </button>
 
-            <button
-              type="button"
-              onClick={onOpenIPassModal}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-500 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5" />
-              IPass 데이터 일괄 등록
-            </button>
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={onOpenIPassModal}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-500 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                IPass 데이터 일괄 등록
+              </button>
+            )}
           </div>
         </div>
 
@@ -288,15 +292,17 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
                             열기
                           </button>
 
-                          <button
-                            type="button"
-                            disabled={deletingCode === board.roomCode}
-                            onClick={() => void handleDelete(board.roomCode)}
-                            className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
-                            title="단말기 삭제"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          {isSuperAdmin && (
+                            <button
+                              type="button"
+                              disabled={deletingCode === board.roomCode}
+                              onClick={() => void handleDelete(board.roomCode)}
+                              className="rounded-lg border border-slate-200 p-1.5 text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                              title="단말기 삭제"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

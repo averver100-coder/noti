@@ -243,6 +243,7 @@ function ensureSystemSettingsSheet_(ss) {
     ['clientReloadToken', String(Date.now()), '전 교실 전자칠판 원격 새로고침 토큰'],
     ['examSilentMode', 'FALSE', '시험 기간 전체 무음 모드 (긴급공지 포함 모든 차임벨 음소거)'],
     ['scheduleAutoSilent', 'TRUE', '정규 수업 시간 일반 공지 자동 무음 모드'],
+    ['keepScreenAwake', 'TRUE', '전 교실 전자칠판 화면 꺼짐 방지(Wake Lock) 일괄 제어'],
     ['classPeriods', JSON.stringify(DEFAULT_CLASS_PERIODS_), '교시별 정규 수업 시정표 JSON'],
     ['autoExpireEnabled', 'TRUE', '하교 후 요일별 자동 공지 회수 활성화 여부'],
     ['autoExpireSchedule', JSON.stringify(DEFAULT_AUTO_EXPIRE_SCHEDULE_), '요일별 자동 공지 회수 시각 JSON (mon~fri)'],
@@ -418,6 +419,7 @@ function readSystemSettings_(ss) {
   const reloadToken = normalizeText_(map.clientReloadToken) || String(Date.now());
   const examSilentMode = map.examSilentMode !== undefined ? toBool_(map.examSilentMode) : false;
   const scheduleAutoSilent = map.scheduleAutoSilent !== undefined ? toBool_(map.scheduleAutoSilent) : true;
+  const keepScreenAwake = map.keepScreenAwake !== undefined ? toBool_(map.keepScreenAwake) : true;
   const classPeriods = sanitizeClassPeriods_(map.classPeriods);
   const autoExpireEnabled = map.autoExpireEnabled !== undefined ? toBool_(map.autoExpireEnabled) : true;
   const autoExpireSchedule = sanitizeAutoExpireSchedule_(map.autoExpireSchedule);
@@ -453,6 +455,7 @@ function readSystemSettings_(ss) {
   result.clientReloadToken = reloadToken;
   result.examSilentMode = examSilentMode;
   result.scheduleAutoSilent = scheduleAutoSilent;
+  result.keepScreenAwake = keepScreenAwake;
   result.classPeriods = classPeriods;
   result.autoExpireEnabled = autoExpireEnabled;
   result.autoExpireSchedule = autoExpireSchedule;
@@ -485,6 +488,7 @@ function upsertSystemSettings_(ss, patch) {
     clientReloadToken: '전 교실 전자칠판 원격 새로고침 토큰',
     examSilentMode: '시험 기간 전체 무음 모드 (긴급공지 포함 모든 차임벨 음소거)',
     scheduleAutoSilent: '정규 수업 시간 일반 공지 자동 무음 모드',
+    keepScreenAwake: '전 교실 전자칠판 화면 꺼짐 방지(Wake Lock) 일괄 제어',
     classPeriods: '교시별 정규 수업 시정표 JSON',
     autoExpireEnabled: '하교 후 요일별 자동 공지 회수 활성화 여부',
     autoExpireSchedule: '요일별 자동 공지 회수 시각 JSON (mon~fri)',
@@ -2237,6 +2241,12 @@ function doPost(e) {
       if (payload.scheduleAutoSilent !== undefined) {
         patch.scheduleAutoSilent = Boolean(payload.scheduleAutoSilent);
       }
+      if (payload.keepScreenAwake !== undefined) {
+        if (currentUser.role !== 'SUPER') {
+          return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 전 교실 화면 꺼짐 방지 설정을 변경할 수 있습니다.' });
+        }
+        patch.keepScreenAwake = toBool_(payload.keepScreenAwake);
+      }
       if (payload.classPeriods !== undefined) {
         if (!Array.isArray(payload.classPeriods) || payload.classPeriods.length === 0) {
           return jsonOutput_({ ok: false, error: '시정표는 최소 1개 이상의 교시가 필요합니다.' });
@@ -2267,10 +2277,11 @@ function doPost(e) {
         actor,
         '무음설정변경',
         '-',
-        '알림음 및 시정표 설정 변경',
+        '원격 제어 · 알림음 및 시정표 설정 변경',
         'ALL',
         '시험무음: ' + (savedSettings.examSilentMode ? 'ON' : 'OFF') +
           ' · 수업중무음: ' + (savedSettings.scheduleAutoSilent ? 'ON' : 'OFF') +
+          ' · 화면꺼짐방지: ' + (savedSettings.keepScreenAwake ? 'ON' : 'OFF') +
           ' · 교시수: ' + savedSettings.classPeriods.length + '개'
       );
       const version = bumpVersion_();
@@ -2491,6 +2502,32 @@ function doPost(e) {
         'NEIS 급식 연동 설정 저장',
         'ALL',
         '학교: ' + (schoolName || '-') + ' (' + (officeCode || '-') + '/' + (schoolCode || '-') + ')'
+      );
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        systemSettings: savedSettings,
+        version: version
+      });
+    }
+
+    // 13) 전 교실 화면 꺼짐 방지(Wake Lock) 단독 저장 (SUPER 전용)
+    if (action === 'updateWakeLockSettings') {
+      const superAuth = verifySession_(ss, payload.authToken, ['SUPER']);
+      if (!superAuth.ok) {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 전 교실 화면 꺼짐 방지 설정을 변경할 수 있습니다.' });
+      }
+      const nextAwake = payload.keepScreenAwake !== undefined ? toBool_(payload.keepScreenAwake) : true;
+      upsertSystemSettings_(ss, { keepScreenAwake: nextAwake });
+      const savedSettings = readSystemSettings_(ss);
+      writeAuditLog_(
+        ss,
+        actor,
+        '무음설정변경',
+        '-',
+        '전 교실 화면 꺼짐 방지(Wake Lock) 설정 변경',
+        'ALL',
+        '화면꺼짐방지: ' + (savedSettings.keepScreenAwake ? 'ON' : 'OFF')
       );
       const version = bumpVersion_();
       return jsonOutput_({

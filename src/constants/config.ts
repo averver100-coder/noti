@@ -138,6 +138,7 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   clientReloadToken: '',
   examSilentMode: false,
   scheduleAutoSilent: true,
+  keepScreenAwake: true,
   classPeriods: DEFAULT_CLASS_PERIODS,
   autoExpireEnabled: true,
   autoExpireSchedule: DEFAULT_AUTO_EXPIRE_SCHEDULE,

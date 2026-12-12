@@ -34,6 +34,10 @@ interface StandbyWidgetEditorFormProps {
   onSaveAndTestNeis?: (settings: StandbyWidgetSettings) => Promise<void>;
   theme?: 'dark' | 'light';
   disabled?: boolean;
+  section?: 'all' | 'weather' | 'meal';
+  hideMasterToggle?: boolean;
+  hideWeatherToggle?: boolean;
+  hideMealToggle?: boolean;
 }
 
 interface MealTestResultState {
@@ -54,9 +58,18 @@ export const StandbyWidgetEditorForm: React.FC<StandbyWidgetEditorFormProps> = (
   onSaveAndTestNeis,
   theme = 'dark',
   disabled = false,
+  section = 'all',
+  hideMasterToggle = false,
+  hideWeatherToggle = false,
+  hideMealToggle = false,
 }) => {
   const [internalTab, setInternalTab] = useState<WidgetEditorTab>(initialTab);
-  const activeTab = controlledTab ?? internalTab;
+  const activeTab =
+    section === 'weather'
+      ? 'weather'
+      : section === 'meal'
+        ? 'meal'
+        : controlledTab ?? internalTab;
   const setActiveTab = (tab: WidgetEditorTab) => {
     setInternalTab(tab);
     onTabChange?.(tab);
@@ -240,107 +253,113 @@ export const StandbyWidgetEditorForm: React.FC<StandbyWidgetEditorFormProps> = (
   return (
     <div className="space-y-4">
       {/* 전체 위젯 영역 ON/OFF */}
-      <div
-        className={`flex items-center justify-between gap-4 rounded-xl border px-4 py-3 ${surfaceCls}`}
-      >
-        <div className="min-w-0">
-          <p className="text-xs sm:text-sm font-bold">전자칠판 대기 화면 중앙 위젯 영역 표시</p>
-          <p className={`mt-0.5 text-[11px] ${subTextCls} break-keep`}>
-            끄면 대기 화면 중앙에 시계와 날짜만 크게 표시됩니다.
-          </p>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={value.enabled}
-          aria-label="대기 화면 중앙 위젯 영역 표시 전환"
-          disabled={disabled}
-          onClick={() => onChange({ ...value, enabled: !value.enabled })}
-          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
-            value.enabled ? 'bg-emerald-600' : isDark ? 'bg-slate-700' : 'bg-slate-300'
-          }`}
+      {!hideMasterToggle && (
+        <div
+          className={`flex items-center justify-between gap-4 rounded-xl border px-4 py-3 ${surfaceCls}`}
         >
-          <span
-            className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
-              value.enabled ? 'translate-x-5.5' : 'translate-x-1'
+          <div className="min-w-0">
+            <p className="text-xs sm:text-sm font-bold">전자칠판 대기 화면 중앙 위젯 영역 표시</p>
+            <p className={`mt-0.5 text-[11px] ${subTextCls} break-keep`}>
+              끄면 대기 화면 중앙에 시계와 날짜만 크게 표시됩니다.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={value.enabled}
+            aria-label="대기 화면 중앙 위젯 영역 표시 전환"
+            disabled={disabled}
+            onClick={() => onChange({ ...value, enabled: !value.enabled })}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
+              value.enabled ? 'bg-emerald-600' : isDark ? 'bg-slate-700' : 'bg-slate-300'
             }`}
-          />
-        </button>
-      </div>
+          >
+            <span
+              className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
+                value.enabled ? 'translate-x-5.5' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
+      )}
 
       {/* 위젯별 탭 전환 */}
-      <div
-        className={`grid grid-cols-2 gap-1 rounded-xl border p-1 ${
-          isDark ? 'border-slate-800 bg-slate-950' : 'border-slate-200 bg-slate-100'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => setActiveTab('weather')}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
-            activeTab === 'weather'
-              ? isDark
-                ? 'bg-[#14325C] text-sky-200 ring-1 ring-sky-400/40'
-                : 'bg-white text-[#14325C] shadow-xs'
-              : isDark
-                ? 'text-slate-400 hover:text-white'
-                : 'text-slate-600 hover:text-slate-900'
+      {section === 'all' && (
+        <div
+          className={`grid grid-cols-2 gap-1 rounded-xl border p-1 ${
+            isDark ? 'border-slate-800 bg-slate-950' : 'border-slate-200 bg-slate-100'
           }`}
         >
-          <CloudSun className="h-3.5 w-3.5 shrink-0" />
-          현재 날씨 ({value.weather.enabled ? 'ON' : 'OFF'})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('meal')}
-          className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
-            activeTab === 'meal'
-              ? isDark
-                ? 'bg-[#14325C] text-emerald-200 ring-1 ring-emerald-400/40'
-                : 'bg-white text-[#14325C] shadow-xs'
-              : isDark
-                ? 'text-slate-400 hover:text-white'
-                : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Utensils className="h-3.5 w-3.5 shrink-0" />
-          NEIS 학교 급식 ({value.meal.enabled ? 'ON' : 'OFF'})
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('weather')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'weather'
+                ? isDark
+                  ? 'bg-[#14325C] text-sky-200 ring-1 ring-sky-400/40'
+                  : 'bg-white text-[#14325C] shadow-xs'
+                : isDark
+                  ? 'text-slate-400 hover:text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <CloudSun className="h-3.5 w-3.5 shrink-0" />
+            현재 날씨 ({value.weather.enabled ? 'ON' : 'OFF'})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('meal')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'meal'
+                ? isDark
+                  ? 'bg-[#14325C] text-emerald-200 ring-1 ring-emerald-400/40'
+                  : 'bg-white text-[#14325C] shadow-xs'
+                : isDark
+                  ? 'text-slate-400 hover:text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Utensils className="h-3.5 w-3.5 shrink-0" />
+            NEIS 학교 급식 ({value.meal.enabled ? 'ON' : 'OFF'})
+          </button>
+        </div>
+      )}
 
       {/* 1. 날씨 위젯 설정 */}
       {activeTab === 'weather' && (
         <div className={`space-y-4 rounded-xl border p-4 ${surfaceCls}`}>
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-xs sm:text-sm font-bold">현재 날씨 · 미세먼지 위젯</p>
-              <p className={`text-[11px] ${subTextCls}`}>
-                실시간 기온, 체감온도, 최저·최고 기온, 습도 및 미세먼지(PM10)를 표시합니다.
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={value.weather.enabled}
-              aria-label="날씨 위젯 표시 전환"
-              disabled={disabled}
-              onClick={() =>
-                onChange({
-                  ...value,
-                  weather: { ...value.weather, enabled: !value.weather.enabled },
-                })
-              }
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
-                value.weather.enabled ? 'bg-sky-600' : isDark ? 'bg-slate-700' : 'bg-slate-300'
-              }`}
-            >
-              <span
-                className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
-                  value.weather.enabled ? 'translate-x-5.5' : 'translate-x-1'
+          {!hideWeatherToggle && (
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs sm:text-sm font-bold">현재 날씨 · 미세먼지 위젯</p>
+                <p className={`text-[11px] ${subTextCls}`}>
+                  실시간 기온, 체감온도, 최저·최고 기온, 습도 및 미세먼지(PM10)를 표시합니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={value.weather.enabled}
+                aria-label="날씨 위젯 표시 전환"
+                disabled={disabled}
+                onClick={() =>
+                  onChange({
+                    ...value,
+                    weather: { ...value.weather, enabled: !value.weather.enabled },
+                  })
+                }
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
+                  value.weather.enabled ? 'bg-sky-600' : isDark ? 'bg-slate-700' : 'bg-slate-300'
                 }`}
-              />
-            </button>
-          </div>
+              >
+                <span
+                  className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
+                    value.weather.enabled ? 'translate-x-5.5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
 
           {/* 주요 도시 빠른 선택 */}
           <div>
@@ -522,36 +541,38 @@ export const StandbyWidgetEditorForm: React.FC<StandbyWidgetEditorFormProps> = (
       {/* 2. NEIS 학교 급식 식단표 위젯 설정 */}
       {activeTab === 'meal' && (
         <div className={`space-y-4 rounded-xl border p-4 ${surfaceCls}`}>
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-xs sm:text-sm font-bold">NEIS 학교 급식 연동 설정 (최고관리자 전용)</p>
-              <p className={`text-[11px] ${subTextCls} break-keep`}>
-                시도교육청 코드·표준학교코드·API 키를 시트에 저장하면 모든 교실 대기 화면에 오늘 급식이 자동 표시됩니다.
-              </p>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={value.meal.enabled}
-              aria-label="급식 식단표 위젯 표시 전환"
-              disabled={disabled}
-              onClick={() =>
-                onChange({
-                  ...value,
-                  meal: { ...value.meal, enabled: !value.meal.enabled },
-                })
-              }
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
-                value.meal.enabled ? 'bg-emerald-600' : isDark ? 'bg-slate-700' : 'bg-slate-300'
-              }`}
-            >
-              <span
-                className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
-                  value.meal.enabled ? 'translate-x-5.5' : 'translate-x-1'
+          {!hideMealToggle && (
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs sm:text-sm font-bold">NEIS 학교 급식 연동 설정 (최고관리자 전용)</p>
+                <p className={`text-[11px] ${subTextCls} break-keep`}>
+                  시도교육청 코드·표준학교코드·API 키를 시트에 저장하면 모든 교실 대기 화면에 오늘 급식이 자동 표시됩니다.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={value.meal.enabled}
+                aria-label="급식 식단표 위젯 표시 전환"
+                disabled={disabled}
+                onClick={() =>
+                  onChange({
+                    ...value,
+                    meal: { ...value.meal, enabled: !value.meal.enabled },
+                  })
+                }
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
+                  value.meal.enabled ? 'bg-emerald-600' : isDark ? 'bg-slate-700' : 'bg-slate-300'
                 }`}
-              />
-            </button>
-          </div>
+              >
+                <span
+                  className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
+                    value.meal.enabled ? 'translate-x-5.5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
 
           {/* 나이스 학교 검색 */}
           <div>

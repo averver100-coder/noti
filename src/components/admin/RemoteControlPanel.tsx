@@ -26,6 +26,7 @@ interface RemoteControlPanelProps {
   onUpdateSilentSettings: (patch: {
     examSilentMode?: boolean;
     scheduleAutoSilent?: boolean;
+    keepScreenAwake?: boolean;
     classPeriods?: ClassPeriod[];
   }) => Promise<void>;
 }

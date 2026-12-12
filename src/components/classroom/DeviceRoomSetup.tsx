@@ -21,6 +21,7 @@ import type { PublicRoom } from '../../types';
 import {
   type BoardGroupId,
   compareBoardsSmart,
+  formatClassName,
   getBoardGroup,
   isCleanGradeClassCode,
   matchesBoardSearch,
@@ -78,7 +79,7 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
       const res = await fetchPublicRooms(currentUrl);
       const nextRooms = (res.rooms || []).map((r) => ({
         roomCode: r.roomCode.trim(),
-        roomName: (r.roomName || r.roomCode).trim(),
+        roomName: formatClassName((r.roomName || r.roomCode).trim()),
       }));
       setRooms(nextRooms);
       if (nextRooms.length > 0) {
@@ -149,7 +150,7 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
     }
     setPendingRoom({
       roomCode: trimmed,
-      roomName: trimmed,
+      roomName: formatClassName(trimmed),
     });
   };
 
@@ -389,7 +390,7 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
 
                     <div className="w-full pt-1">
                       <p className="truncate font-display text-base font-bold text-white group-hover:text-amber-100">
-                        {room.roomName}
+                        {formatClassName(room.roomName)}
                       </p>
                       <p className="mt-1 text-[11px] text-slate-400 group-hover:text-sky-200/90">
                         탭하여 이 교실로 고정
@@ -494,11 +495,11 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
 
             <div className="p-6 space-y-4">
               <p className="text-base font-bold leading-relaxed text-white">
-                <span className="text-amber-300">[{pendingRoom.roomName}]</span> 전자칠판으로 이 기기를 고정하시겠습니까?
+                <span className="text-amber-300">[{formatClassName(pendingRoom.roomName)}]</span> 전자칠판으로 이 기기를 고정하시겠습니까?
               </p>
               <p className="text-xs leading-relaxed text-slate-400">
                 확인하면 이 브라우저에 교실 정보가 영구 저장되어 다음 접속부터 별도 주소 입력 없이 바로{' '}
-                <strong className="text-slate-200">{pendingRoom.roomName}</strong> 알림판이 실행됩니다.
+                <strong className="text-slate-200">{formatClassName(pendingRoom.roomName)}</strong> 알림판이 실행됩니다.
                 추후 상단 교실명 옆 설정 아이콘으로 변경할 수 있습니다.
               </p>
 

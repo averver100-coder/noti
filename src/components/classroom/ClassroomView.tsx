@@ -3,9 +3,12 @@ import {
   AlertCircle,
   Bell,
   ClipboardList,
+  Maximize2,
+  Minus,
   Settings,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import {
   DEFAULT_STANDBY_WIDGETS,
@@ -30,6 +33,7 @@ import {
   isSameLocalDay,
 } from '../../utils/date';
 import { evaluateNoticeSilence, findActiveClassPeriod } from '../../utils/schedule';
+import { formatClassName } from '../../utils/room';
 import {
   playNoticeChime,
   speakNoticeText,
@@ -96,7 +100,8 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
 }) => {
   const gasUrl = getStoredGasUrl();
   const isOnline = useOnlineStatus();
-  const wakeLock = useWakeLock();
+  const isAndroidDevice =
+    typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
 
   const [now, setNow] = useState<Date>(() => new Date());
   const [roomInfo, setRoomInfo] = useState<RoomInfo>(() => ({
@@ -118,6 +123,10 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
   const [isSyncing, setIsSyncing] = useState(false);
   const [isAckSubmitting, setIsAckSubmitting] = useState(false);
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(DEFAULT_SYSTEM_SETTINGS);
+  const [isMiniBarMode, setIsMiniBarMode] = useState(false);
+  const [minimizeToast, setMinimizeToast] = useState<string | null>(null);
+
+  useWakeLock(systemSettings.keepScreenAwake !== false);
 
   const [soundEnabled] = useState<boolean>(() => {
     try {
@@ -130,6 +139,14 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
 
   const lastVersionRef = useRef<string>('');
   const playedNoticeIdsRef = useRef<Set<string>>(new Set());
+  const minimizeToastTimerRef = useRef<number | null>(null);
+  const prevWindowBoundsRef = useRef<{
+    width: number;
+    height: number;
+    left: number;
+    top: number;
+    wasFullscreen: boolean;
+  } | null>(null);
 
   // 1초 간격 실시간 디지털 시계
   useEffect(() => {
@@ -149,6 +166,14 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
     return () => {
       window.removeEventListener('pointerdown', handleUnlock);
       window.removeEventListener('keydown', handleUnlock);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (minimizeToastTimerRef.current !== null) {
+        window.clearTimeout(minimizeToastTimerRef.current);
+      }
     };
   }, []);
 
@@ -194,7 +219,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
         if (res.roomInfo) {
           setRoomInfo(res.roomInfo);
           if (res.roomInfo.registered && getFixedRoom() === roomCode) {
-            saveFixedRoom(roomCode, res.roomInfo.roomName);
+            saveFixedRoom(roomCode, formatClassName(res.roomInfo.roomName));
           }
         }
 
@@ -404,9 +429,114 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
     setIsAckSubmitting(false);
   };
 
+  const showMinimizeToast = useCallback((message: string, durationMs = 6500) => {
+    if (minimizeToastTimerRef.current !== null) {
+      window.clearTimeout(minimizeToastTimerRef.current);
+    }
+    setMinimizeToast(message);
+    minimizeToastTimerRef.current = window.setTimeout(() => {
+      minimizeToastTimerRef.current = null;
+      setMinimizeToast(null);
+    }, durationMs);
+  }, []);
+
+  const handleRestoreFullScreen = useCallback(() => {
+    setIsMiniBarMode(false);
+    setMinimizeToast(null);
+    if (minimizeToastTimerRef.current !== null) {
+      window.clearTimeout(minimizeToastTimerRef.current);
+      minimizeToastTimerRef.current = null;
+    }
+
+    const prev = prevWindowBoundsRef.current;
+    try {
+      const availLeft = (window.screen as Screen & { availLeft?: number }).availLeft ?? 0;
+      const availTop = (window.screen as Screen & { availTop?: number }).availTop ?? 0;
+      const targetW = prev?.width || window.screen.availWidth || 1280;
+      const targetH = prev?.height || window.screen.availHeight || 720;
+      const targetX = prev?.left ?? availLeft;
+      const targetY = prev?.top ?? availTop;
+      window.moveTo(targetX, targetY);
+      window.resizeTo(targetW, targetH);
+    } catch {
+      // 브라우저 정책상 창 크기 복원 미지원 환경 무시
+    }
+
+    if (prev?.wasFullscreen && document.documentElement.requestFullscreen) {
+      void document.documentElement.requestFullscreen().catch(() => {
+        // 사용자 제스처 조건 미충족 시 무시
+      });
+    }
+  }, []);
+
+  const handleMinimizeScreen = useCallback(async () => {
+    if (isAndroidDevice) {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        try {
+          await document.exitFullscreen();
+        } catch {
+          // 무시
+        }
+      }
+      showMinimizeToast(
+        '안드로이드 전자칠판의 사이드바(홈 버튼)를 눌러 수업 화면으로 이동하셔도, 알림음과 공지는 백그라운드에서 계속 수신됩니다.',
+        7500,
+      );
+      return;
+    }
+
+    const wasFullscreen = Boolean(document.fullscreenElement);
+    prevWindowBoundsRef.current = {
+      width: window.outerWidth || window.screen.availWidth || 1280,
+      height: window.outerHeight || window.screen.availHeight || 720,
+      left: typeof window.screenX === 'number' ? window.screenX : 0,
+      top: typeof window.screenY === 'number' ? window.screenY : 0,
+      wasFullscreen,
+    };
+
+    if (wasFullscreen && document.exitFullscreen) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // 무시
+      }
+    }
+
+    try {
+      const targetW = 420;
+      const targetH = 140;
+      const availLeft = (window.screen as Screen & { availLeft?: number }).availLeft ?? 0;
+      const availTop = (window.screen as Screen & { availTop?: number }).availTop ?? 0;
+      const availW = window.screen.availWidth || window.innerWidth;
+      const availH = window.screen.availHeight || window.innerHeight;
+      const targetX = Math.max(availLeft, availLeft + availW - targetW - 16);
+      const targetY = Math.max(availTop, availTop + availH - targetH - 16);
+      window.resizeTo(targetW, targetH);
+      window.moveTo(targetX, targetY);
+    } catch {
+      // 일반 브라우저 탭에서는 창 크기 제어 대신 미니 대기 바 UI로 전환
+    }
+
+    setIsMiniBarMode(true);
+    showMinimizeToast(
+      "수업 중에는 창 우측 상단 '—' 최소화 버튼을 누르셔도 알림음과 공지는 백그라운드에서 계속 수신됩니다",
+      7000,
+    );
+  }, [isAndroidDevice, showMinimizeToast]);
+
+  // 미니 대기 바 상태에서 새 공지가 도착하면 즉시 전체화면 대기 뷰로 자동 복원
+  useEffect(() => {
+    if (currentAlertNotice && isMiniBarMode) {
+      handleRestoreFullScreen();
+    }
+  }, [currentAlertNotice, isMiniBarMode, handleRestoreFullScreen]);
+
+  const formattedRoomLabel = formatClassName(
+    roomInfo.registered ? roomInfo.roomName : roomCode,
+  );
   const roomDisplayTitle = roomInfo.registered
-    ? `${roomInfo.roomName} 전자칠판`
-    : `${roomCode} 교실`;
+    ? `${formattedRoomLabel} 전자칠판`
+    : `${formattedRoomLabel || roomCode} 교실`;
 
   const effectiveStandbyWidgets = useMemo(() => {
     const base = sanitizeStandbyWidgetSettings(
@@ -439,7 +569,8 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
 
   return (
     <div className="min-h-screen flex flex-col bg-[#0B1120] text-slate-100 overflow-x-hidden">
-      {/* 상단 상태바 */}
+      {/* 상단 상태바 (미니 대기 바 모드에서는 공간 절약을 위해 숨김) */}
+      {!isMiniBarMode && (
       <header className="w-full border-b border-slate-800/90 bg-slate-900/90 px-4 sm:px-8 py-3.5 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 sm:gap-4">
           {/* 좌측: 로고 + 현재 호실 뱃지 */}
@@ -462,7 +593,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
             </div>
           </div>
 
-          {/* 우측: GAS 연결 상태 + 무음/알림 상태 표시 (읽기 전용) */}
+          {/* 우측: GAS 연결 상태 + 무음/알림 상태 표시 + 수업 중 화면 내리기 */}
           <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0 select-none">
             <div className="hidden md:flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0">
               {!isOnline || connectionState === 'error' ? (
@@ -506,81 +637,131 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
                 {soundEnabled ? '🔊 알림음 활성' : '🔇 알림음 꺼짐'}
               </span>
             )}
+
+            <button
+              type="button"
+              onClick={() => void handleMinimizeScreen()}
+              title="수업 중 화면 내리기 (백그라운드 공지·알림음 수신 유지)"
+              aria-label="화면 내리기"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/85 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:border-sky-400/60 hover:bg-slate-700 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Minus className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+              <span>화면 내리기</span>
+            </button>
           </div>
         </div>
       </header>
+      )}
 
-      {/* 메인 평상시 대기 화면 */}
-      <main className="flex-1 flex flex-col justify-between px-4 sm:px-8 py-8 mx-auto w-full max-w-7xl">
-        {/* GAS 미설정 / 연결 오류 알림 배너 */}
-        {connectionState === 'unconfigured' && (
-          <div className="mx-auto mb-6 flex w-full max-w-3xl items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-300" />
-            <div>
-              <p className="font-semibold text-amber-100">Google Apps Script 서버 주소가 아직 연결되지 않았습니다.</p>
-              <p className="mt-1 text-xs text-amber-300/90">
-                교사용 브라우저의 관리자 화면(/admin) 또는 시작 화면 하단 설정에서 GAS 웹 앱 URL을 연결해 주세요.
-              </p>
+      {/* 메인 평상시 대기 화면 또는 미니 대기 바 모드 */}
+      {isMiniBarMode ? (
+        <main className="flex-1 flex items-center justify-center p-2 sm:p-6">
+          <div className="w-full max-w-[404px] rounded-xl border border-slate-700/90 bg-slate-900/95 px-3.5 py-2.5 shadow-2xl flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className={`h-2.5 w-2.5 rounded-full shrink-0 ${
+                    !isOnline || connectionState === 'error'
+                      ? 'bg-rose-400'
+                      : connectionState === 'unconfigured'
+                        ? 'bg-amber-400'
+                        : 'bg-emerald-400 animate-pulse'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="truncate text-sm font-bold text-white">
+                  {roomDisplayTitle}
+                </span>
+              </div>
+              <span className="font-mono-tabular text-sm font-bold text-sky-300 shrink-0">
+                {formatClockHMS(now)}
+              </span>
             </div>
-          </div>
-        )}
 
-        {connectionState === 'error' && syncError && (
-          <div className="mx-auto mb-6 flex w-full max-w-3xl items-center justify-between gap-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
-            <span>동기화 오류: {syncError}</span>
-            <button
-              type="button"
-              onClick={() => void triggerManualSync()}
-              className="rounded-md border border-rose-400/40 px-2.5 py-1 font-semibold hover:bg-rose-500/20 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              재시도
-            </button>
-          </div>
-        )}
-
-        {/* 중앙 초대형 시계 & 날짜 + 2열 위젯 영역 */}
-        <section className="my-auto flex flex-col items-center justify-center text-center py-4 sm:py-6">
-          <div
-            className="font-mono-tabular font-bold tracking-tight text-white select-none leading-none"
-            style={{ fontSize: 'clamp(3.25rem, 8.5vw, 7rem)' }}
-          >
-            {formatClockHMS(now)}
-          </div>
-
-          <p className="mt-3 font-display text-lg sm:text-2xl font-semibold text-slate-300 [text-wrap:balance]">
-            {formatKoreanDateFull(now)}
-          </p>
-
-          <StandbyWidgetsSection settings={effectiveStandbyWidgets} gasUrl={gasUrl} />
-
-          {/* 하단 상태 표시 (읽기 전용 텍스트) */}
-          <div className="mt-7 flex flex-col items-center justify-center gap-3 select-none">
-            {validAckedNotices.length > 0 && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-[11px] font-medium text-slate-400">
+                {systemSettings.examSilentMode
+                  ? '🔇 시험기간 무음 · 공지 수신 중'
+                  : systemSettings.scheduleAutoSilent && activeClassPeriod
+                    ? '🔕 수업중 무음 · 공지 수신 중'
+                    : '🔔 백그라운드 공지·알림음 수신 중'}
+              </span>
               <button
                 type="button"
-                onClick={() => setIsAckedListOpen(true)}
-                className="inline-flex items-center gap-2 rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 py-2 text-xs sm:text-sm font-bold text-amber-200 hover:bg-amber-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={handleRestoreFullScreen}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-sky-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <ClipboardList className="h-4 w-4 text-amber-300" />
-                확인 완료 공지 다시 보기 ({validAckedNotices.length}건)
+                <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+                <span>전체화면 복원</span>
               </button>
-            )}
+            </div>
+          </div>
+        </main>
+      ) : (
+        <main className="flex-1 flex flex-col justify-between px-4 sm:px-8 py-8 mx-auto w-full max-w-7xl">
+          {/* GAS 미설정 / 연결 오류 알림 배너 */}
+          {connectionState === 'unconfigured' && (
+            <div className="mx-auto mb-6 flex w-full max-w-3xl items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200">
+              <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-300" />
+              <div>
+                <p className="font-semibold text-amber-100">Google Apps Script 서버 주소가 아직 연결되지 않았습니다.</p>
+                <p className="mt-1 text-xs text-amber-300/90">
+                  교사용 브라우저의 관리자 화면(/admin) 또는 시작 화면 하단 설정에서 GAS 웹 앱 URL을 연결해 주세요.
+                </p>
+              </div>
+            </div>
+          )}
 
-            {(wakeLock.supported || lastSyncAt) && (
-              <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs text-slate-500 font-mono-tabular">
-                {wakeLock.supported && (
-                  <span>
-                    화면 꺼짐 방지 {wakeLock.enabled ? (wakeLock.active ? '작동 중' : '대기') : '꺼짐'}
-                  </span>
+          {connectionState === 'error' && syncError && (
+            <div className="mx-auto mb-6 flex w-full max-w-3xl items-center justify-between gap-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+              <span>동기화 오류: {syncError}</span>
+              <button
+                type="button"
+                onClick={() => void triggerManualSync()}
+                className="rounded-md border border-rose-400/40 px-2.5 py-1 font-semibold hover:bg-rose-500/20 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                재시도
+              </button>
+            </div>
+          )}
+
+          {/* 중앙 초대형 시계 & 날짜 + 2열 위젯 영역 */}
+          <section className="my-auto flex flex-col items-center justify-center text-center py-4 sm:py-6">
+            <div
+              className="font-mono-tabular font-bold tracking-tight text-white select-none leading-none"
+              style={{ fontSize: 'clamp(3.25rem, 8.5vw, 7rem)' }}
+            >
+              {formatClockHMS(now)}
+            </div>
+
+            <p className="mt-3 font-display text-lg sm:text-2xl font-semibold text-slate-300 [text-wrap:balance]">
+              {formatKoreanDateFull(now)}
+            </p>
+
+            <StandbyWidgetsSection settings={effectiveStandbyWidgets} gasUrl={gasUrl} />
+
+            {/* 하단 상태 표시 (읽기 전용 텍스트 · 확인 완료 공지 다시 보기) */}
+            {(validAckedNotices.length > 0 || lastSyncAt) && (
+              <div className="mt-7 flex flex-col items-center justify-center gap-3 select-none">
+                {validAckedNotices.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setIsAckedListOpen(true)}
+                    className="inline-flex items-center gap-2 rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 py-2 text-xs sm:text-sm font-bold text-amber-200 hover:bg-amber-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <ClipboardList className="h-4 w-4 text-amber-300" />
+                    확인 완료 공지 다시 보기 ({validAckedNotices.length}건)
+                  </button>
                 )}
-                {wakeLock.supported && lastSyncAt && <span aria-hidden="true">·</span>}
+
                 {lastSyncAt && (
-                  <span>{isSyncing ? '동기화 중...' : `최근 확인 ${lastSyncAt}`}</span>
+                  <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs text-slate-500 font-mono-tabular">
+                    <span>{isSyncing ? '동기화 중...' : `최근 확인 ${lastSyncAt}`}</span>
+                  </div>
                 )}
               </div>
             )}
-          </div>
-        </section>
+          </section>
 
         {/* 하단 오늘의 일반 안내 티커 */}
         <section aria-label="오늘의 안내 요약" className="mt-6">
@@ -612,8 +793,32 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
           )}
         </section>
       </main>
+      )}
 
-      <Footer variant="dark" />
+      {!isMiniBarMode && <Footer variant="dark" />}
+
+      {/* 수업 중 화면 내리기 / 백그라운드 수신 안내 토스트 */}
+      {minimizeToast && (
+        <div
+          role="status"
+          className={`fixed z-50 flex items-start gap-2.5 rounded-xl border border-sky-400/50 bg-slate-900/95 px-3.5 py-2.5 text-xs font-semibold text-sky-100 shadow-2xl backdrop-blur-md ${
+            isMiniBarMode
+              ? 'top-2 left-2 right-2 mx-auto max-w-md'
+              : 'bottom-5 right-5 max-w-md'
+          }`}
+        >
+          <Bell className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+          <p className="flex-1 leading-relaxed break-keep">{minimizeToast}</p>
+          <button
+            type="button"
+            onClick={() => setMinimizeToast(null)}
+            aria-label="안내 닫기"
+            className="rounded-md p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white shrink-0 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* 미확인 활성 공지 전체 화면 오버레이 (1.5초 길게 눌러 닫기) */}
       {currentAlertNotice && (

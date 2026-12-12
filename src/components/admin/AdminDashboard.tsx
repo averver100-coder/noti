@@ -6,12 +6,13 @@ import {
   GraduationCap,
   History,
   KeyRound,
+  LayoutGrid,
   Link2,
   LogOut,
   Monitor,
   RefreshCw,
-  Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Users,
   Wifi,
   WifiOff,
@@ -86,7 +87,7 @@ interface AdminDashboardProps {
   gasUrlVersion: number;
 }
 
-type AdminTab = 'notices' | 'boards' | 'audit' | 'users';
+type AdminTab = 'notices' | 'boards' | 'remote' | 'widgets' | 'audit' | 'users';
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   session,
@@ -103,12 +104,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const isOnline = useOnlineStatus();
 
   const isSuperAdmin = currentUser.role === 'SUPER';
-  const isSystemPortal = isSuperAdmin && session.portalMode === 'system';
-  const canManageBoards = isSystemPortal;
-  const canViewAudit = isSystemPortal;
-  const canManageUsers = isSystemPortal;
-  const canOpenSettings = isSystemPortal;
-  const canRemoteControl = isSuperAdmin || currentUser.role === 'ADMIN';
+  const canManageBoards = isSuperAdmin || currentUser.role === 'ADMIN';
+  const canManageRemoteControl = isSuperAdmin;
+  const canManageWidgets = isSuperAdmin;
+  const canViewAudit = isSuperAdmin;
+  const canManageUsers = isSuperAdmin;
+  const canOpenSettings = isSuperAdmin;
+  const hasAssignedHomeroom =
+    currentUser.role === 'ADMIN' &&
+    currentUser.assignedRooms.some((r) => r.trim() !== '' && r.trim().toUpperCase() !== 'ALL');
+  const canSwitchToHomeroom = Boolean(onSwitchToHomeroom && hasAssignedHomeroom);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('notices');
   const [boards, setBoards] = useState<BoardDevice[]>([]);
@@ -165,12 +170,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   useEffect(() => {
     if (
       (activeTab === 'boards' && !canManageBoards) ||
+      (activeTab === 'remote' && !canManageRemoteControl) ||
+      (activeTab === 'widgets' && !canManageWidgets) ||
       (activeTab === 'audit' && !canViewAudit) ||
       (activeTab === 'users' && !canManageUsers)
     ) {
       setActiveTab('notices');
     }
-  }, [activeTab, canManageBoards, canViewAudit, canManageUsers]);
+  }, [
+    activeTab,
+    canManageBoards,
+    canManageRemoteControl,
+    canManageWidgets,
+    canViewAudit,
+    canManageUsers,
+  ]);
 
   useEffect(() => {
     const syncTabFromHash = () => {
@@ -502,6 +516,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleUpdateSilentSettings = async (patch: {
     examSilentMode?: boolean;
     scheduleAutoSilent?: boolean;
+    keepScreenAwake?: boolean;
     classPeriods?: ClassPeriod[];
   }) => {
     const currentUrl = getStoredGasUrl();
@@ -527,11 +542,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ? '정규 수업 시간 일반 공지 자동 무음이 켜졌습니다.'
             : '정규 수업 시간 자동 무음이 해제되었습니다.',
         );
+      } else if (patch.keepScreenAwake !== undefined) {
+        showToast(
+          'success',
+          patch.keepScreenAwake
+            ? '전 교실 화면 꺼짐 방지(Wake Lock)가 활성화되었습니다. (최대 20초 이내 적용)'
+            : '전 교실 화면 꺼짐 방지(Wake Lock)가 해제되어 기기 절전 설정을 따릅니다.',
+        );
       }
       void loadAdminData();
     } catch (err) {
       if (handleAuthError(err)) return;
-      showToast('error', err instanceof Error ? err.message : '무음·시정표 설정 저장에 실패했습니다.');
+      showToast('error', err instanceof Error ? err.message : '원격 제어 설정 저장에 실패했습니다.');
       throw err;
     }
   };
@@ -581,12 +603,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const effectiveDisplayRole: UserRole =
-    isSystemPortal
-      ? 'SUPER'
-      : currentUser.role === 'SUPER'
-        ? 'ADMIN'
-        : currentUser.role;
+  const effectiveDisplayRole: UserRole = currentUser.role;
 
   const roleBadgeColor =
     effectiveDisplayRole === 'SUPER'
@@ -597,35 +614,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50 text-slate-900 overflow-x-clip">
-      {/* 좌측 다크 슬레이트 네비게이션 사이드바 */}
-      <aside className="w-full lg:w-64 lg:shrink-0 bg-[#0F172A] text-slate-100 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-slate-800">
-        <div className="p-5">
+      {/* 좌측 다크 슬레이트 고정(sticky) 네비게이션 사이드바 */}
+      <aside className="w-full lg:w-64 lg:shrink-0 lg:sticky lg:top-0 lg:h-screen bg-[#0F172A] text-slate-100 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-slate-800">
+        <div className="p-5 flex-1 lg:overflow-y-auto">
           <div className="flex items-center justify-between lg:block">
             <BrandLogo sizeClass="h-10 sm:h-11" />
             <p className="hidden lg:block mt-2 text-xs text-slate-400">
-              {isSystemPortal ? '시스템 최고관리 · 통합 관제' : '학교 공지 발송 및 현황 관리'}
+              {isSuperAdmin ? '시스템 최고관리 · 통합 관제' : '학교 공지 발송 및 현황 관리'}
             </p>
-            <div className="flex items-center gap-2 lg:hidden">
-              <PWAInstallButton variant="sidebar" label="앱 설치" />
-              {canOpenSettings && (
-                <button
-                  type="button"
-                  onClick={onOpenGasSettings}
-                  className="rounded-lg border border-slate-700 bg-slate-800 p-2 text-slate-200 cursor-pointer"
-                  aria-label="GAS 설정"
-                >
-                  <Settings className="h-4 w-4" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onLogout}
-                className="rounded-lg border border-slate-700 bg-slate-800 p-2 text-slate-200 cursor-pointer"
-                aria-label="로그아웃"
-              >
-                <LogOut className="h-4 w-4" />
-              </button>
-            </div>
           </div>
 
           <nav className="mt-5 flex flex-wrap lg:flex-col gap-1.5">
@@ -654,6 +650,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               >
                 <Monitor className="h-4 w-4 shrink-0" />
                 전자칠판 &amp; IP 관리
+              </button>
+            )}
+
+            {canManageRemoteControl && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('remote')}
+                className={`flex flex-1 lg:flex-none items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === 'remote'
+                    ? 'bg-sky-600 text-white'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <SlidersHorizontal className="h-4 w-4 shrink-0" />
+                원격 제어 · 알림음 · 회수
+              </button>
+            )}
+
+            {canManageWidgets && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('widgets')}
+                className={`flex flex-1 lg:flex-none items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  activeTab === 'widgets'
+                    ? 'bg-sky-600 text-white'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <LayoutGrid className="h-4 w-4 shrink-0" />
+                위젯 · 급식 연동 설정
               </button>
             )}
 
@@ -695,37 +721,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </nav>
         </div>
 
-        <div className="hidden lg:flex flex-col gap-2.5 border-t border-slate-800 p-5">
-          {onSwitchToHomeroom && (
-            <button
-              type="button"
-              onClick={onSwitchToHomeroom}
-              className="flex items-center gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20 hover:text-white transition-colors cursor-pointer"
-            >
-              <GraduationCap className="h-4 w-4 text-emerald-400" />
-              담임 전용 모드 (/my)
-            </button>
-          )}
-          {canOpenSettings && (
-            <button
-              type="button"
-              onClick={onOpenGasSettings}
-              className="flex items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2.5 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
-            >
-              <Link2 className="h-4 w-4 text-sky-400" />
-              GAS 연동 및 Code.gs
-            </button>
-          )}
-          <PWAInstallButton variant="sidebar" fullWidth />
-          <button
-            type="button"
-            onClick={onLogout}
-            className="flex items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2.5 text-xs font-semibold text-slate-400 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
-          >
-            <LogOut className="h-4 w-4" />
-            사용자 변경 (로그아웃)
-          </button>
-        </div>
+        {(canSwitchToHomeroom || canOpenSettings) && (
+          <div className="flex flex-wrap lg:flex-col gap-2.5 border-t border-slate-800 px-5 py-3.5 lg:p-5 shrink-0">
+            {canSwitchToHomeroom && onSwitchToHomeroom && (
+              <button
+                type="button"
+                onClick={onSwitchToHomeroom}
+                className="flex items-center gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20 hover:text-white transition-colors cursor-pointer"
+              >
+                <GraduationCap className="h-4 w-4 text-emerald-400 shrink-0" />
+                담임 전용 모드 (/my)
+              </button>
+            )}
+            {canOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenGasSettings}
+                className="flex items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2.5 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer"
+              >
+                <Link2 className="h-4 w-4 text-sky-400 shrink-0" />
+                GAS 연동 및 Code.gs
+              </button>
+            )}
+          </div>
+        )}
       </aside>
 
       {/* 우측 메인 콘텐츠 영역 */}
@@ -738,9 +757,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 ? '공지 발송 및 실시간 확인 현황'
                 : activeTab === 'boards'
                   ? '전자칠판 단말기 & IP 관리'
-                  : activeTab === 'audit'
-                    ? '관리자 활동 감사로그'
-                    : '교직원 계정 및 권한 관리'}
+                  : activeTab === 'remote'
+                    ? '전 교실 원격 제어 · 알림음 · 자동 회수'
+                    : activeTab === 'widgets'
+                      ? '대기화면 위젯 · NEIS 급식 연동 설정'
+                      : activeTab === 'audit'
+                        ? '관리자 활동 감사로그'
+                        : '교직원 계정 및 권한 관리'}
             </h1>
             <p className="text-xs text-slate-500">
               {lastSyncAt
@@ -870,33 +893,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           {activeTab === 'notices' ? (
             <div className="space-y-6">
-              {canRemoteControl && (
-                <RemoteControlPanel
-                  settings={systemSettings}
-                  isSuperAdmin={isSuperAdmin}
-                  disabled={!gasUrl}
-                  onTriggerGlobalReload={handleTriggerGlobalReload}
-                  onExpireDayNotices={handleExpireDayNotices}
-                  onUpdateSilentSettings={handleUpdateSilentSettings}
-                />
-              )}
-
-              {isSuperAdmin && (
-                <AutoExpireScheduleCard
-                  settings={systemSettings}
-                  disabled={!gasUrl}
-                  onSave={handleUpdateAutoExpireSchedule}
-                />
-              )}
-
-              {isSuperAdmin && (
-                <StandbyWidgetSettingsCard
-                  settings={systemSettings}
-                  disabled={!gasUrl}
-                  onSave={handleUpdateWidgetSettings}
-                />
-              )}
-
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                 <div className="lg:col-span-6">
                   <NoticeComposer
@@ -929,10 +925,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <BoardManagerTab
               boards={boards}
               loading={loading}
+              isSuperAdmin={isSuperAdmin}
               onRefresh={() => void triggerManualSync()}
               onOpenIPassModal={() => setIsIPassModalOpen(true)}
               onDeleteBoard={handleDeleteBoard}
               onPreviewRoom={onPreviewRoom}
+            />
+          ) : activeTab === 'remote' && canManageRemoteControl ? (
+            <div className="space-y-6">
+              <RemoteControlPanel
+                settings={systemSettings}
+                isSuperAdmin={isSuperAdmin}
+                disabled={!gasUrl}
+                onTriggerGlobalReload={handleTriggerGlobalReload}
+                onExpireDayNotices={handleExpireDayNotices}
+                onUpdateSilentSettings={handleUpdateSilentSettings}
+              />
+              <AutoExpireScheduleCard
+                settings={systemSettings}
+                disabled={!gasUrl}
+                onSave={handleUpdateAutoExpireSchedule}
+              />
+            </div>
+          ) : activeTab === 'widgets' && canManageWidgets ? (
+            <StandbyWidgetSettingsCard
+              settings={systemSettings}
+              disabled={!gasUrl}
+              onSave={handleUpdateWidgetSettings}
+              onToggleWakeLock={(nextAwake) =>
+                handleUpdateSilentSettings({ keepScreenAwake: nextAwake })
+              }
             />
           ) : activeTab === 'audit' && canViewAudit ? (
             <AuditLogTab
@@ -956,7 +978,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         <Footer
           variant="light"
-          onOpenSuperLogin={isSystemPortal ? undefined : onOpenSuperLogin}
+          onOpenSuperLogin={isSuperAdmin ? undefined : onOpenSuperLogin}
         />
       </div>
 
@@ -991,7 +1013,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       )}
 
       {/* IPass 일괄 등록 모달 (SUPER 전용) */}
-      {canManageBoards && (
+      {isSuperAdmin && (
         <IPassSyncModal
           isOpen={isIPassModalOpen}
           isSubmitting={isIPassSubmitting}
