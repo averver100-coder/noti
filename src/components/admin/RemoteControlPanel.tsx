@@ -19,6 +19,7 @@ import { findActiveClassPeriod, isValidHHMM } from '../../utils/schedule';
 
 interface RemoteControlPanelProps {
   settings: SystemSettings;
+  isSuperAdmin: boolean;
   disabled: boolean;
   onTriggerGlobalReload: () => Promise<void>;
   onExpireDayNotices: () => Promise<void>;
@@ -33,6 +34,7 @@ type ConfirmActionType = 'reload' | 'expire' | null;
 
 export const RemoteControlPanel: React.FC<RemoteControlPanelProps> = ({
   settings,
+  isSuperAdmin,
   disabled,
   onTriggerGlobalReload,
   onExpireDayNotices,
@@ -86,7 +88,7 @@ export const RemoteControlPanel: React.FC<RemoteControlPanelProps> = ({
     try {
       if (confirmAction === 'reload') {
         await onTriggerGlobalReload();
-      } else if (confirmAction === 'expire') {
+      } else if (confirmAction === 'expire' && isSuperAdmin) {
         await onExpireDayNotices();
       }
       setConfirmAction(null);
@@ -262,15 +264,17 @@ export const RemoteControlPanel: React.FC<RemoteControlPanelProps> = ({
               <RefreshCw className="h-4 w-4 text-sky-600 shrink-0" />
               전 교실 화면 새로고침 신호 보내기
             </button>
-            <button
-              type="button"
-              disabled={disabled || actionBusy}
-              onClick={() => setConfirmAction('expire')}
-              className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-amber-200 bg-white px-3.5 py-2.5 text-xs sm:text-sm font-bold text-amber-800 shadow-2xs hover:border-amber-300 hover:bg-amber-50 disabled:opacity-45 transition-colors cursor-pointer"
-            >
-              <Eraser className="h-4 w-4 text-amber-600 shrink-0" />
-              활성 일반 공지 일괄 회수
-            </button>
+            {isSuperAdmin && (
+              <button
+                type="button"
+                disabled={disabled || actionBusy}
+                onClick={() => setConfirmAction('expire')}
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-amber-200 bg-white px-3.5 py-2.5 text-xs sm:text-sm font-bold text-amber-800 shadow-2xs hover:border-amber-300 hover:bg-amber-50 disabled:opacity-45 transition-colors cursor-pointer"
+              >
+                <Eraser className="h-4 w-4 text-amber-600 shrink-0" />
+                활성 일반 공지 일괄 회수
+              </button>
+            )}
           </div>
         </div>
 

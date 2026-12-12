@@ -29,6 +29,15 @@ const DEFAULT_CLASS_PERIODS_ = [
   { label: '7교시', start: '15:40', end: '16:30' }
 ];
 
+// 기본 요일별 하교 후 자동 공지 회수 시각 (주말 제외)
+const DEFAULT_AUTO_EXPIRE_SCHEDULE_ = {
+  mon: '16:30',
+  tue: '16:30',
+  wed: '15:30',
+  thu: '15:30',
+  fri: '15:30'
+};
+
 /**
  * 초기 시트 생성 및 서식 초기화
  * Apps Script 에디터에서 최초 1회 직접 실행하거나, 자동 호출됩니다.
@@ -194,7 +203,10 @@ function ensureSystemSettingsSheet_(ss) {
     ['clientReloadToken', String(Date.now()), '전 교실 전자칠판 원격 새로고침 토큰'],
     ['examSilentMode', 'FALSE', '시험 기간 전체 무음 모드 (긴급공지 포함 모든 차임벨 음소거)'],
     ['scheduleAutoSilent', 'TRUE', '정규 수업 시간 일반 공지 자동 무음 모드'],
-    ['classPeriods', JSON.stringify(DEFAULT_CLASS_PERIODS_), '교시별 정규 수업 시정표 JSON']
+    ['classPeriods', JSON.stringify(DEFAULT_CLASS_PERIODS_), '교시별 정규 수업 시정표 JSON'],
+    ['autoExpireEnabled', 'TRUE', '하교 후 요일별 자동 공지 회수 활성화 여부'],
+    ['autoExpireSchedule', JSON.stringify(DEFAULT_AUTO_EXPIRE_SCHEDULE_), '요일별 자동 공지 회수 시각 JSON (mon~fri)'],
+    ['lastAutoExpireDate', '', '마지막 자동 공지 회수 실행 일자 (KST yyyy-MM-dd)']
   ];
 
   const rowsToAppend = [];
@@ -242,6 +254,34 @@ function sanitizeClassPeriods_(raw) {
   return cleaned.length > 0 ? cleaned : DEFAULT_CLASS_PERIODS_.slice();
 }
 
+function sanitizeAutoExpireSchedule_(raw) {
+  let obj = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return Object.assign({}, DEFAULT_AUTO_EXPIRE_SCHEDULE_);
+    }
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (err) {
+      return Object.assign({}, DEFAULT_AUTO_EXPIRE_SCHEDULE_);
+    }
+  }
+  if (!obj || typeof obj !== 'object') {
+    return Object.assign({}, DEFAULT_AUTO_EXPIRE_SCHEDULE_);
+  }
+
+  const timeRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
+  const keys = ['mon', 'tue', 'wed', 'thu', 'fri'];
+  const result = {};
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const val = normalizeText_(obj[k]);
+    result[k] = timeRegex.test(val) ? val : DEFAULT_AUTO_EXPIRE_SCHEDULE_[k];
+  }
+  return result;
+}
+
 function readSystemSettings_(ss) {
   const sheet = ensureSystemSettingsSheet_(ss);
   const lastRow = sheet.getLastRow();
@@ -260,12 +300,18 @@ function readSystemSettings_(ss) {
   const examSilentMode = map.examSilentMode !== undefined ? toBool_(map.examSilentMode) : false;
   const scheduleAutoSilent = map.scheduleAutoSilent !== undefined ? toBool_(map.scheduleAutoSilent) : true;
   const classPeriods = sanitizeClassPeriods_(map.classPeriods);
+  const autoExpireEnabled = map.autoExpireEnabled !== undefined ? toBool_(map.autoExpireEnabled) : true;
+  const autoExpireSchedule = sanitizeAutoExpireSchedule_(map.autoExpireSchedule);
+  const lastAutoExpireDate = normalizeText_(map.lastAutoExpireDate);
 
   return {
     clientReloadToken: reloadToken,
     examSilentMode: examSilentMode,
     scheduleAutoSilent: scheduleAutoSilent,
-    classPeriods: classPeriods
+    classPeriods: classPeriods,
+    autoExpireEnabled: autoExpireEnabled,
+    autoExpireSchedule: autoExpireSchedule,
+    lastAutoExpireDate: lastAutoExpireDate
   };
 }
 
@@ -285,7 +331,10 @@ function upsertSystemSettings_(ss, patch) {
     clientReloadToken: '전 교실 전자칠판 원격 새로고침 토큰',
     examSilentMode: '시험 기간 전체 무음 모드 (긴급공지 포함 모든 차임벨 음소거)',
     scheduleAutoSilent: '정규 수업 시간 일반 공지 자동 무음 모드',
-    classPeriods: '교시별 정규 수업 시정표 JSON'
+    classPeriods: '교시별 정규 수업 시정표 JSON',
+    autoExpireEnabled: '하교 후 요일별 자동 공지 회수 활성화 여부',
+    autoExpireSchedule: '요일별 자동 공지 회수 시각 JSON (mon~fri)',
+    lastAutoExpireDate: '마지막 자동 공지 회수 실행 일자 (KST yyyy-MM-dd)'
   };
 
   Object.keys(patch).forEach(function (key) {
@@ -697,6 +746,127 @@ function readAuditLogs_(ss, limit) {
   return auditLogs.slice(0, maxCount);
 }
 
+function getKstWeekdayKey_(dateObj) {
+  const isoDay = Utilities.formatDate(dateObj, 'Asia/Seoul', 'u');
+  const map = {
+    '1': 'mon',
+    '2': 'tue',
+    '3': 'wed',
+    '4': 'thu',
+    '5': 'fri'
+  };
+  return map[isoDay] || '';
+}
+
+function getKstWeekdayLabel_(dayKey) {
+  const labels = {
+    mon: '월요일',
+    tue: '화요일',
+    wed: '수요일',
+    thu: '목요일',
+    fri: '금요일'
+  };
+  return labels[dayKey] || dayKey;
+}
+
+/**
+ * 요일별 자동 공지 회수 조건 충족 시 1일 1회 자동 실행 (doGet 폴링 및 시간 기반 트리거 공용)
+ */
+function checkAutoExpireIfDue_(ss) {
+  const now = new Date();
+  const dayKey = getKstWeekdayKey_(now);
+  if (!dayKey) {
+    return { executed: false, reason: 'weekend' };
+  }
+
+  const todayKst = Utilities.formatDate(now, 'Asia/Seoul', 'yyyy-MM-dd');
+  const nowHHmm = Utilities.formatDate(now, 'Asia/Seoul', 'HH:mm');
+  const preSettings = readSystemSettings_(ss);
+
+  if (!preSettings.autoExpireEnabled) {
+    return { executed: false, reason: 'disabled' };
+  }
+  if (preSettings.lastAutoExpireDate === todayKst) {
+    return { executed: false, reason: 'already_ran' };
+  }
+
+  const preTargetHHmm = preSettings.autoExpireSchedule[dayKey];
+  if (!preTargetHHmm || nowHHmm < preTargetHHmm) {
+    return { executed: false, reason: 'not_due_yet' };
+  }
+
+  // 동시 다발 폴링 요청에서 중복 실행을 방지하기 위해 ScriptLock으로 재검증 후 1회만 실행
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(4000)) {
+    return { executed: false, reason: 'locked' };
+  }
+
+  try {
+    const freshSettings = readSystemSettings_(ss);
+    if (!freshSettings.autoExpireEnabled) {
+      return { executed: false, reason: 'disabled' };
+    }
+    if (freshSettings.lastAutoExpireDate === todayKst) {
+      return { executed: false, reason: 'already_ran' };
+    }
+    const targetHHmm = freshSettings.autoExpireSchedule[dayKey];
+    if (!targetHHmm || nowHHmm < targetHHmm) {
+      return { executed: false, reason: 'not_due_yet' };
+    }
+
+    const noticeSheet = ss.getSheetByName(SHEET_NOTICES);
+    const allNotices = readNotices_(ss);
+    const nowIso = now.toISOString();
+    const nowMs = now.getTime();
+    let expiredCount = 0;
+
+    for (let i = 0; i < allNotices.length; i++) {
+      const n = allNotices[i];
+      if (!n.active) continue;
+      if (n.type === '긴급공지') continue;
+      if (n.scheduledAt) {
+        const schedMs = Date.parse(n.scheduledAt);
+        if (!isNaN(schedMs) && schedMs > nowMs) continue;
+      }
+
+      noticeSheet.getRange(n.rowIndex, 8).setValue(false);
+      noticeSheet.getRange(n.rowIndex, 9).setNumberFormat('@').setValue(nowIso);
+      expiredCount++;
+    }
+
+    upsertSystemSettings_(ss, { lastAutoExpireDate: todayKst });
+    writeAuditLog_(
+      ss,
+      '시스템 스케줄러',
+      '자동일괄회수',
+      '-',
+      '하교 후 자동 공지 회수 (' + getKstWeekdayLabel_(dayKey) + ' ' + targetHHmm + ')',
+      'ALL',
+      '활성 일반 공지 ' + expiredCount + '건 자동 비활성화 (긴급공지 제외)'
+    );
+    const version = bumpVersion_();
+
+    return {
+      executed: true,
+      date: todayKst,
+      dayKey: dayKey,
+      targetTime: targetHHmm,
+      count: expiredCount,
+      version: version
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Apps Script 시간 기반 트리거 연결용 최상위 자동 공지 회수 함수
+ */
+function runScheduledAutoExpire() {
+  const ss = ensureSheetsReady_();
+  return checkAutoExpireIfDue_(ss);
+}
+
 /**
  * GET 요청 처리:
  * - action=ping: 연동 테스트
@@ -747,6 +917,9 @@ function doGet(e) {
         return jsonOutput_({ ok: false, authRequired: true, error: auth.error });
       }
       const user = auth.user;
+
+      // 하교 후 자동 회수 스케줄 시각 도래 시 공지 목록 조회 직전에 즉시 반영
+      checkAutoExpireIfDue_(ss);
 
       const boards = readBoards_(ss, nowMs).map(function (b) {
         return {
@@ -838,6 +1011,9 @@ function doGet(e) {
         error: 'room 또는 action 파라미터가 필요합니다.'
       });
     }
+
+    // 0) 하교 후 자동 회수 스케줄 시각 도래 시 별도 트리거 없이도 폴링 요청으로 즉시 정리
+    checkAutoExpireIfDue_(ss);
 
     // 1) 칠판목록에서 하트비트(마지막접속, 상태='온라인', 화면상태) 갱신
     const rawStateParam = normalizeText_(params.state).toLowerCase();
@@ -1688,10 +1864,10 @@ function doPost(e) {
       });
     }
 
-    // 8) 방과 후 당일 활성 일반 공지 일괄 회수 (긴급공지 제외, SUPER · ADMIN 허용)
+    // 8) 방과 후 당일 활성 일반 공지 수동 일괄 회수 (긴급공지 제외, SUPER 전용)
     if (action === 'expireDayNotices') {
-      if (currentUser.role !== 'SUPER' && currentUser.role !== 'ADMIN') {
-        return jsonOutput_({ ok: false, error: '교감/부장교사(ADMIN) 또는 최고관리자(SUPER)만 일괄 공지 회수를 실행할 수 있습니다.' });
+      if (currentUser.role !== 'SUPER') {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 활성 일반 공지 일괄 회수를 실행할 수 있습니다.' });
       }
 
       const noticeSheet = ss.getSheetByName(SHEET_NOTICES);
@@ -1794,6 +1970,71 @@ function doPost(e) {
         '시험무음: ' + (savedSettings.examSilentMode ? 'ON' : 'OFF') +
           ' · 수업중무음: ' + (savedSettings.scheduleAutoSilent ? 'ON' : 'OFF') +
           ' · 교시수: ' + savedSettings.classPeriods.length + '개'
+      );
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        systemSettings: savedSettings,
+        version: version
+      });
+    }
+
+    // 10) 요일별 하교 후 자동 공지 회수 스케줄 저장 (SUPER 전용)
+    if (action === 'updateAutoExpireSchedule') {
+      const superAuth = verifySession_(ss, payload.authToken, ['SUPER']);
+      if (!superAuth.ok) {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 자동 공지 회수 스케줄을 변경할 수 있습니다.' });
+      }
+
+      const enabled = payload.autoExpireEnabled !== undefined ? Boolean(payload.autoExpireEnabled) : true;
+      const incomingSchedule = payload.autoExpireSchedule;
+      if (!incomingSchedule || typeof incomingSchedule !== 'object') {
+        return jsonOutput_({ ok: false, error: '요일별 자동 회수 스케줄 데이터가 올바르지 않습니다.' });
+      }
+
+      const timeRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
+      const dayKeys = ['mon', 'tue', 'wed', 'thu', 'fri'];
+      const validatedSchedule = {};
+      for (let i = 0; i < dayKeys.length; i++) {
+        const k = dayKeys[i];
+        const t = normalizeText_(incomingSchedule[k]);
+        if (!timeRegex.test(t)) {
+          return jsonOutput_({
+            ok: false,
+            error: getKstWeekdayLabel_(k) + ' 자동 회수 시각을 HH:MM 형식으로 입력해 주세요.'
+          });
+        }
+        validatedSchedule[k] = t;
+      }
+
+      const patch = {
+        autoExpireEnabled: enabled,
+        autoExpireSchedule: validatedSchedule
+      };
+
+      // 오늘 요일의 회수 시각이 현재 KST 시각보다 뒤로 재설정되었다면 오늘 다시 실행될 수 있도록 이력 초기화
+      const todayKey = getKstWeekdayKey_(now);
+      const nowHHmm = Utilities.formatDate(now, 'Asia/Seoul', 'HH:mm');
+      if (enabled && todayKey && validatedSchedule[todayKey] > nowHHmm) {
+        patch.lastAutoExpireDate = '';
+      }
+
+      upsertSystemSettings_(ss, patch);
+      const savedSettings = readSystemSettings_(ss);
+
+      writeAuditLog_(
+        ss,
+        actor,
+        '자동회수설정변경',
+        '-',
+        '요일별 자동 공지 회수 스케줄 변경',
+        'ALL',
+        '활성화: ' + (savedSettings.autoExpireEnabled ? 'ON' : 'OFF') +
+          ' · 월:' + savedSettings.autoExpireSchedule.mon +
+          ' 화:' + savedSettings.autoExpireSchedule.tue +
+          ' 수:' + savedSettings.autoExpireSchedule.wed +
+          ' 목:' + savedSettings.autoExpireSchedule.thu +
+          ' 금:' + savedSettings.autoExpireSchedule.fri
       );
       const version = bumpVersion_();
       return jsonOutput_({

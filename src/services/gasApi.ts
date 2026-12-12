@@ -1,6 +1,7 @@
 import type {
   AdminSyncResponse,
   AuditLogsResponse,
+  AutoExpireSchedule,
   BoardSyncResponse,
   ClassPeriod,
   LoginResponse,
@@ -403,6 +404,25 @@ export async function updateSilentSettings(
     version: string;
   }>(gasUrl, {
     action: 'updateSilentSettings',
+    authToken,
+    ...params,
+  });
+}
+
+export async function updateAutoExpireSchedule(
+  gasUrl: string,
+  authToken: string,
+  params: {
+    autoExpireEnabled: boolean;
+    autoExpireSchedule: AutoExpireSchedule;
+  },
+) {
+  return postJsonGas<{
+    ok: boolean;
+    systemSettings: SystemSettings;
+    version: string;
+  }>(gasUrl, {
+    action: 'updateAutoExpireSchedule',
     authToken,
     ...params,
   });

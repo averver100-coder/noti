@@ -1,5 +1,6 @@
 import type {
   AuthSession,
+  AutoExpireSchedule,
   ClassPeriod,
   CustomExpirationPreset,
   NoticeTemplate,
@@ -59,11 +60,22 @@ export const DEFAULT_CLASS_PERIODS: ClassPeriod[] = [
   { label: '7교시', start: '15:40', end: '16:30' },
 ];
 
+export const DEFAULT_AUTO_EXPIRE_SCHEDULE: AutoExpireSchedule = {
+  mon: '16:30',
+  tue: '16:30',
+  wed: '15:30',
+  thu: '15:30',
+  fri: '15:30',
+};
+
 export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   clientReloadToken: '',
   examSilentMode: false,
   scheduleAutoSilent: true,
   classPeriods: DEFAULT_CLASS_PERIODS,
+  autoExpireEnabled: true,
+  autoExpireSchedule: DEFAULT_AUTO_EXPIRE_SCHEDULE,
+  lastAutoExpireDate: '',
 };
 
 export const BUILT_IN_NOTICE_TEMPLATES: NoticeTemplate[] = [

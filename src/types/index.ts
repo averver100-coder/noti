@@ -97,7 +97,9 @@ export type AuditActionType =
   | '교직원삭제'
   | '원격새로고침'
   | '일괄조기종료'
+  | '자동일괄회수'
   | '무음설정변경'
+  | '자동회수설정변경'
   | 'PIN변경'
   | string;
 
@@ -107,11 +109,18 @@ export interface ClassPeriod {
   end: string; // 'HH:MM'
 }
 
+export type WeekdayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri';
+
+export type AutoExpireSchedule = Record<WeekdayKey, string>; // 'HH:MM'
+
 export interface SystemSettings {
   clientReloadToken: string;
   examSilentMode: boolean;
   scheduleAutoSilent: boolean;
   classPeriods: ClassPeriod[];
+  autoExpireEnabled: boolean;
+  autoExpireSchedule: AutoExpireSchedule;
+  lastAutoExpireDate?: string;
 }
 
 export interface AuditLog {

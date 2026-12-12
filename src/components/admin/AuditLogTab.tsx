@@ -20,9 +20,11 @@ const ACTION_FILTERS = [
   '공지재발송',
   '조기종료',
   '일괄조기종료',
+  '자동일괄회수',
   '공지삭제',
   '원격새로고침',
   '무음설정변경',
+  '자동회수설정변경',
   '칠판동기화',
 ] as const;
 
@@ -40,6 +42,7 @@ function getActionBadgeClass(actionType: string): string {
       return 'border-indigo-200 bg-indigo-50 text-indigo-700';
     case '조기종료':
     case '일괄조기종료':
+    case '자동일괄회수':
       return 'border-amber-200 bg-amber-50 text-amber-800';
     case '공지재활성화':
       return 'border-emerald-200 bg-emerald-50 text-emerald-700';
@@ -50,6 +53,7 @@ function getActionBadgeClass(actionType: string): string {
     case '원격새로고침':
       return 'border-teal-200 bg-teal-50 text-teal-700';
     case '무음설정변경':
+    case '자동회수설정변경':
     case 'PIN변경':
       return 'border-violet-200 bg-violet-50 text-violet-700';
     case '교직원등록':

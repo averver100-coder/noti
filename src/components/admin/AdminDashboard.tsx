@@ -38,6 +38,7 @@ import {
   syncBoards,
   toggleNotice,
   triggerGlobalReload,
+  updateAutoExpireSchedule,
   updateSilentSettings,
 } from '../../services/gasApi';
 import type {
@@ -45,6 +46,7 @@ import type {
   AuditLog,
   AuthSession,
   AuthUser,
+  AutoExpireSchedule,
   BoardDevice,
   ClassPeriod,
   Notice,
@@ -60,6 +62,7 @@ import { ChangePinModal } from '../common/ChangePinModal';
 import { Footer } from '../common/Footer';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { AuditLogTab } from './AuditLogTab';
+import { AutoExpireScheduleCard } from './AutoExpireScheduleCard';
 import { BoardConnectionBadge } from './BoardConnectionBadge';
 import { BoardManagerTab } from './BoardManagerTab';
 import { IPassSyncModal } from './IPassSyncModal';
@@ -96,12 +99,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const gasUrl = getStoredGasUrl();
   const isOnline = useOnlineStatus();
 
-  const isSystemPortal = currentUser.role === 'SUPER' && session.portalMode === 'system';
+  const isSuperAdmin = currentUser.role === 'SUPER';
+  const isSystemPortal = isSuperAdmin && session.portalMode === 'system';
   const canManageBoards = isSystemPortal;
   const canViewAudit = isSystemPortal;
   const canManageUsers = isSystemPortal;
   const canOpenSettings = isSystemPortal;
-  const canRemoteControl = currentUser.role === 'SUPER' || currentUser.role === 'ADMIN';
+  const canRemoteControl = isSuperAdmin || currentUser.role === 'ADMIN';
 
   const [activeTab, setActiveTab] = useState<AdminTab>('notices');
   const [boards, setBoards] = useState<BoardDevice[]>([]);
@@ -529,6 +533,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleUpdateAutoExpireSchedule = async (params: {
+    autoExpireEnabled: boolean;
+    autoExpireSchedule: AutoExpireSchedule;
+  }) => {
+    const currentUrl = getStoredGasUrl();
+    if (!currentUrl) return;
+    try {
+      const res = await updateAutoExpireSchedule(currentUrl, authToken, params);
+      if (res.systemSettings) {
+        setSystemSettings(res.systemSettings);
+      }
+      showToast(
+        'success',
+        params.autoExpireEnabled
+          ? '요일별 자동 공지 회수 스케줄이 저장되었습니다.'
+          : '요일별 자동 공지 회수 기능이 꺼진 상태로 저장되었습니다.',
+      );
+      void loadAdminData();
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      showToast('error', err instanceof Error ? err.message : '자동 공지 회수 스케줄 저장에 실패했습니다.');
+      throw err;
+    }
+  };
+
   const effectiveDisplayRole: UserRole =
     isSystemPortal
       ? 'SUPER'
@@ -821,10 +850,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               {canRemoteControl && (
                 <RemoteControlPanel
                   settings={systemSettings}
+                  isSuperAdmin={isSuperAdmin}
                   disabled={!gasUrl}
                   onTriggerGlobalReload={handleTriggerGlobalReload}
                   onExpireDayNotices={handleExpireDayNotices}
                   onUpdateSilentSettings={handleUpdateSilentSettings}
+                />
+              )}
+
+              {isSuperAdmin && (
+                <AutoExpireScheduleCard
+                  settings={systemSettings}
+                  disabled={!gasUrl}
+                  onSave={handleUpdateAutoExpireSchedule}
                 />
               )}
 
