@@ -23,6 +23,20 @@ const CHOSEONG_LIST = [
   'ㅎ',
 ] as const;
 
+const COMPOUND_CONSONANT_MAP: Record<string, string> = {
+  ㄳ: 'ㄱㅅ',
+  ㄵ: 'ㄴㅈ',
+  ㄶ: 'ㄴㅎ',
+  ㄺ: 'ㄹㄱ',
+  ㄻ: 'ㄹㅁ',
+  ㄼ: 'ㄹㅂ',
+  ㄽ: 'ㄹㅅ',
+  ㄾ: 'ㄹㅌ',
+  ㄿ: 'ㄹㅍ',
+  ㅀ: 'ㄹㅎ',
+  ㅄ: 'ㅂㅅ',
+};
+
 const HANGUL_SYLLABLE_START = 0xac00;
 const HANGUL_SYLLABLE_END = 0xd7a3;
 const CHOSEONG_STEP = 588; // 21 * 28
@@ -39,37 +53,62 @@ export function isChoseongJamo(ch: string): boolean {
   return code >= 0x3131 && code <= 0x314e;
 }
 
+/**
+ * 겹자음 11종(ㄳ, ㄵ, ㄶ, ㄺ, ㄻ, ㄼ, ㄽ, ㄾ, ㄿ, ㅀ, ㅄ)을 각각 단일 자음 2개로 분리
+ * 예: 'ㄳㅌ' -> 'ㄱㅅㅌ'
+ */
+export function expandCompoundConsonants(text: string): string {
+  let result = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    result += COMPOUND_CONSONANT_MAP[ch] ?? ch;
+  }
+  return result;
+}
+
 export function getChoseongChar(ch: string): string {
   if (!isHangulSyllable(ch)) return ch;
   const idx = Math.floor((ch.charCodeAt(0) - HANGUL_SYLLABLE_START) / CHOSEONG_STEP);
   return CHOSEONG_LIST[idx] || ch;
 }
 
-export function extractChoseong(text: string): string {
+/**
+ * 겹자음 11종을 단일 자음으로 분해하고 완성형 한글 음절을 초성으로 정규화
+ * 예: normalizeChosung('김성태') === 'ㄱㅅㅌ', normalizeChosung('ㄳㅌ') === 'ㄱㅅㅌ'
+ */
+export function normalizeChosung(text: string): string {
+  const expanded = expandCompoundConsonants(text);
   let result = '';
-  for (let i = 0; i < text.length; i++) {
-    result += getChoseongChar(text[i]);
+  for (let i = 0; i < expanded.length; i++) {
+    result += getChoseongChar(expanded[i]);
   }
   return result;
 }
 
+export function extractChoseong(text: string): string {
+  return normalizeChosung(text);
+}
+
 /**
- * 공백을 무시하고 원문에서 부분 문자열 또는 한글 초성(ㅎㄱㄷ, ㅎㄱ 등)이 일치하는 문자 인덱스 범위를 반환
+ * 공백을 무시하고 원문에서 부분 문자열 또는 한글 초성(ㅎㄱㄷ, ㄳㅌ 등)이 일치하는 문자 인덱스 범위를 반환
  */
 export function findKoreanMatchRange(
   text: string,
   rawQuery: string,
 ): { start: number; end: number; isPrefix: boolean } | null {
-  const compactQuery = rawQuery.replace(/\s+/g, '').toLowerCase();
+  const compactQuery = expandCompoundConsonants(rawQuery.replace(/\s+/g, '')).toLowerCase();
   if (!compactQuery) return null;
 
-  // 공백 제외한 원문 문자와 원래 인덱스 매핑
+  // 공백 제외한 원문 문자와 원래 인덱스 매핑 (대상 텍스트 내 겹자음도 분해 가능하도록 매핑)
   const chars: string[] = [];
   const origIndices: number[] = [];
   for (let i = 0; i < text.length; i++) {
     if (!/\s/.test(text[i])) {
-      chars.push(text[i]);
-      origIndices.push(i);
+      const decomposed = COMPOUND_CONSONANT_MAP[text[i]] ?? text[i];
+      for (let j = 0; j < decomposed.length; j++) {
+        chars.push(decomposed[j]);
+        origIndices.push(i);
+      }
     }
   }
 
@@ -187,8 +226,12 @@ export function filterAndRankStaff(
   cachedRoomMap: Map<string, string>,
   limit = 8,
 ): StaffSuggestionItem[] {
-  const compactQuery = rawQuery.replace(/\s+/g, '').toLowerCase();
+  const compactQuery = expandCompoundConsonants(
+    rawQuery.replace(/\s+/g, ''),
+  ).toLowerCase();
   if (!compactQuery) return [];
+
+  const normalizedQueryChosung = normalizeChosung(compactQuery);
 
   const scored: {
     item: StaffSuggestionItem;
@@ -203,6 +246,11 @@ export function filterAndRankStaff(
     let score = -1;
     if (nameCompact === compactQuery) {
       score = 100;
+    } else if (
+      normalizedQueryChosung &&
+      normalizeChosung(nameCompact) === normalizedQueryChosung
+    ) {
+      score = 95;
     } else if (nameMatch) {
       score = nameMatch.isPrefix ? 85 : 70;
     } else {
