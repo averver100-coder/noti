@@ -6,6 +6,7 @@ import {
   CloudRain,
   CloudSnow,
   CloudSun,
+  Flame,
   Sun,
   Utensils,
 } from 'lucide-react';
@@ -174,6 +175,60 @@ const WeatherWidgetCard: React.FC<{
   );
 };
 
+interface MealCategoryMeta {
+  label: '주식' | '국·탕' | '메인요리' | '나물·생채' | '후식' | '부찬';
+  badgeClass: string;
+}
+
+function classifyMealDish(dishName: string): MealCategoryMeta {
+  const name = dishName.replace(/\s+/g, '');
+
+  if (/(덮밥|비빔밥|볶음밥|밥|죽|국수|면)/.test(name)) {
+    return {
+      label: '주식',
+      badgeClass: 'border-amber-400/30 bg-amber-500/15 text-amber-200',
+    };
+  }
+  if (/(국|탕|찌개|전골|수제비)/.test(name)) {
+    return {
+      label: '국·탕',
+      badgeClass: 'border-sky-400/30 bg-sky-500/15 text-sky-200',
+    };
+  }
+  if (/(고기|구이|찜|볶음|튀김|돈육|닭|오리|생선|갈비|불고기|스테이크|까스)/.test(name)) {
+    return {
+      label: '메인요리',
+      badgeClass: 'border-rose-400/30 bg-rose-500/15 text-rose-200',
+    };
+  }
+  if (/(나물|무침|겉절이|김치|깍두기|샐러드|생채|절임)/.test(name)) {
+    return {
+      label: '나물·생채',
+      badgeClass: 'border-emerald-400/30 bg-emerald-500/15 text-emerald-200',
+    };
+  }
+  if (/(음료|우유|주스|과일|떡|빵|요거트|요구르트|케이크)/.test(name)) {
+    return {
+      label: '후식',
+      badgeClass: 'border-violet-400/30 bg-violet-500/15 text-violet-200',
+    };
+  }
+  return {
+    label: '부찬',
+    badgeClass: 'border-indigo-400/30 bg-indigo-500/15 text-indigo-200',
+  };
+}
+
+function formatMealCaloriesLabel(rawCalories?: string): string {
+  const clean = (rawCalories || '').trim();
+  if (!clean) return '';
+  const numMatch = /(\d+(?:\.\d+)?)/.exec(clean.replace(/,/g, ''));
+  if (!numMatch) return clean;
+  const kcal = Math.round(Number(numMatch[1]));
+  if (!Number.isFinite(kcal) || kcal <= 0) return '';
+  return `${kcal} kcal`;
+}
+
 const MealWidgetCard: React.FC<{
   config: StandbyWidgetSettings['meal'];
   gasUrl?: string;
@@ -280,6 +335,13 @@ const MealWidgetCard: React.FC<{
       .slice(0, 10);
   }, [activeCourse]);
 
+  const caloriesLabel = useMemo(
+    () => formatMealCaloriesLabel(activeCourse?.calories),
+    [activeCourse?.calories],
+  );
+
+  const isDenseList = displayDishes.length > 8;
+
   const isConfigured =
     hasSchoolCode ||
     Boolean(config.customLunchMenu?.trim()) ||
@@ -298,13 +360,21 @@ const MealWidgetCard: React.FC<{
           )}
         </div>
         {activeCourse && displayDishes.length > 0 && (
-          <span className="text-xs font-semibold text-emerald-300/90 whitespace-nowrap shrink-0">
-            {activeCourse.mealType}
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-xs font-semibold text-emerald-300/90 whitespace-nowrap">
+              {activeCourse.mealType}
+            </span>
+            {caloriesLabel && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-0.5 font-mono-tabular text-[11px] font-semibold text-amber-200 whitespace-nowrap">
+                <Flame className="h-3 w-3 text-orange-300 shrink-0" aria-hidden="true" />
+                <span>{caloriesLabel}</span>
+              </span>
+            )}
+          </div>
         )}
       </div>
 
-      <div className="mt-4 flex-1 flex flex-col justify-center">
+      <div className="my-3.5 flex-1 flex flex-col justify-center">
         {!isConfigured ? (
           <div className="py-1 space-y-1.5">
             <div className="flex items-center gap-2 text-slate-300">
@@ -316,23 +386,44 @@ const MealWidgetCard: React.FC<{
             </p>
           </div>
         ) : loading && !activeCourse ? (
-          <div className="grid grid-cols-2 gap-2 py-2" aria-busy="true">
-            <div className="h-4 rounded bg-slate-800/80" />
-            <div className="h-4 rounded bg-slate-800/80" />
-            <div className="h-4 rounded bg-slate-800/60" />
-            <div className="h-4 rounded bg-slate-800/60" />
+          <div className="space-y-1.5 py-1" aria-busy="true">
+            <div className="h-8 rounded-lg bg-slate-800/75" />
+            <div className="h-8 rounded-lg bg-slate-800/70" />
+            <div className="h-8 rounded-lg bg-slate-800/65" />
+            <div className="h-8 rounded-lg bg-slate-800/60" />
+            <div className="h-8 rounded-lg bg-slate-800/55" />
           </div>
         ) : error && !activeCourse ? (
           <div className="py-2">
             <p className="text-xs text-slate-400">{error}</p>
           </div>
         ) : activeCourse && displayDishes.length > 0 ? (
-          <ul className="grid grid-cols-2 gap-x-5 gap-y-1.5 text-xs sm:text-sm font-medium text-slate-100">
-            {displayDishes.map((dish, idx) => (
-              <li key={`${dish}-${idx}`} className="truncate">
-                {dish}
-              </li>
-            ))}
+          <ul className={isDenseList ? 'space-y-1' : 'space-y-1.5'}>
+            {displayDishes.map((dish, idx) => {
+              const category = classifyMealDish(dish);
+              return (
+                <li
+                  key={`${dish}-${idx}`}
+                  className={`flex items-center justify-between gap-2 rounded-lg border border-slate-700/60 bg-slate-800/60 px-2.5 ${
+                    isDenseList ? 'py-1' : 'py-1.5'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-emerald-500/15 font-mono-tabular text-[11px] font-bold text-emerald-300">
+                      {idx + 1}
+                    </span>
+                    <span className="min-w-0 truncate text-xs sm:text-sm font-semibold text-slate-100">
+                      {dish}
+                    </span>
+                  </div>
+                  <span
+                    className={`shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold leading-tight ${category.badgeClass}`}
+                  >
+                    {category.label}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <div className="py-1 space-y-1">
@@ -345,6 +436,15 @@ const MealWidgetCard: React.FC<{
           </div>
         )}
       </div>
+
+      {activeCourse && displayDishes.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-xs text-slate-400 font-mono-tabular">
+          <span>총 {displayDishes.length}가지 메뉴 · 영양균형 식단</span>
+          <span className="font-sans text-[11px] text-slate-500 whitespace-nowrap">
+            알레르기 유발 식품 주의
+          </span>
+        </div>
+      )}
     </article>
   );
 };
