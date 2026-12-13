@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { getStoredGasUrl, getStoredLastLoginId } from '../../constants/config';
+import { usePinLockout } from '../../hooks/usePinLockout';
 import { loginUser } from '../../services/gasApi';
 
 interface RoomChangeLockModalProps {
@@ -48,6 +49,21 @@ export const RoomChangeLockModal: React.FC<RoomChangeLockModalProps> = ({
   const [pin, setPin] = useState<string>('');
   const [verifying, setVerifying] = useState<boolean>(false);
   const [pinError, setPinError] = useState<string>('');
+
+  const trimmedId = identifier.trim();
+  const {
+    isLockedOut,
+    lockBannerTitle,
+    lockBannerMessage,
+    applyPinError,
+    resetLockout,
+  } = usePinLockout({
+    scopeKey: trimmedId ? `user:${trimmedId}` : 'room_change_default',
+    serverIdentifier: trimmedId || undefined,
+    enabled: isOpen && mode === 'pin',
+    syncDebounceMs: 450,
+    onUnlock: () => setPinError(''),
+  });
 
   const releaseActivePointerCapture = useCallback(() => {
     const btn = holdButtonRef.current;
@@ -137,6 +153,7 @@ export const RoomChangeLockModal: React.FC<RoomChangeLockModalProps> = ({
 
   const handlePinUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (verifying || isLockedOut) return;
     if (!gasUrl) {
       setPinError('GAS 연동이 되어 있지 않습니다. [3초 길게 누르기]로 잠금을 해제해 주세요.');
       return;
@@ -153,12 +170,17 @@ export const RoomChangeLockModal: React.FC<RoomChangeLockModalProps> = ({
     try {
       const res = await loginUser(gasUrl, cleanId, cleanPin);
       if (res.ok) {
+        resetLockout();
         onConfirmReset();
       } else {
         setPinError('인증에 실패했습니다. 이름(ID)과 PIN을 확인해 주세요.');
       }
     } catch (err) {
-      setPinError(err instanceof Error ? err.message : '교직원 인증 중 오류가 발생했습니다.');
+      const result = applyPinError(err, 'PIN 번호가 올바르지 않습니다.');
+      if (result.handled) {
+        setPin('');
+      }
+      setPinError(result.locked ? '' : result.message);
     } finally {
       setVerifying(false);
     }
@@ -333,6 +355,19 @@ export const RoomChangeLockModal: React.FC<RoomChangeLockModalProps> = ({
             </div>
           ) : (
             <form onSubmit={(e) => void handlePinUnlock(e)} className="space-y-3">
+              {isLockedOut && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/15 p-3 text-xs text-rose-200 break-keep"
+                >
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <div>
+                    <p className="font-bold text-rose-100">{lockBannerTitle}</p>
+                    <p className="mt-0.5 font-mono-tabular text-rose-200">{lockBannerMessage}</p>
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label
                   htmlFor="unlock-staff-id"
@@ -343,13 +378,14 @@ export const RoomChangeLockModal: React.FC<RoomChangeLockModalProps> = ({
                 <input
                   id="unlock-staff-id"
                   type="text"
+                  disabled={verifying || isLockedOut}
                   value={identifier}
                   onChange={(e) => {
                     setIdentifier(e.target.value);
                     setPinError('');
                   }}
                   placeholder="예: 홍길동 또는 admin"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none disabled:opacity-50"
                 />
               </div>
 
@@ -365,25 +401,26 @@ export const RoomChangeLockModal: React.FC<RoomChangeLockModalProps> = ({
                   type="password"
                   inputMode="numeric"
                   maxLength={4}
+                  disabled={verifying || isLockedOut}
                   value={pin}
                   onChange={(e) => {
                     setPin(e.target.value.replace(/\D/g, '').slice(0, 4));
                     setPinError('');
                   }}
                   placeholder="숫자 4자리"
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-center font-mono-tabular text-lg tracking-[0.4em] text-white placeholder:tracking-normal placeholder:text-sm placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-center font-mono-tabular text-lg tracking-[0.4em] text-white placeholder:tracking-normal placeholder:text-sm placeholder:text-slate-500 focus:border-sky-500 focus:outline-none disabled:opacity-50"
                 />
               </div>
 
-              {pinError && (
-                <p className="text-xs font-medium text-rose-400" role="alert">
+              {pinError && !isLockedOut && (
+                <p className="text-xs font-medium text-rose-400 break-keep" role="alert">
                   {pinError}
                 </p>
               )}
 
               <button
                 type="submit"
-                disabled={verifying}
+                disabled={verifying || isLockedOut}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50 transition-colors cursor-pointer"
               >
                 {verifying ? (

@@ -996,6 +996,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
       <ChangePinModal
         isOpen={isChangePinOpen}
         authToken={authToken}
+        userId={currentUser.userId}
         userName={`${currentUser.name} 선생님`}
         onClose={() => setIsChangePinOpen(false)}
         onAuthError={handleAuthError}

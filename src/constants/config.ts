@@ -23,10 +23,10 @@ export const POLL_INTERVAL_MS = 20_000;
 export const ADMIN_POLL_INTERVAL_MS = 20_000;
 
 /**
- * 로그인 5회 연속 실패 시 잠금 시간 (3분)
+ * PIN 5회 연속 실패 시 잠금 시간 (10분 = 600초)
  */
 export const LOGIN_MAX_FAILURES = 5;
-export const LOGIN_LOCKOUT_MS = 3 * 60 * 1000;
+export const LOGIN_LOCKOUT_MS = 10 * 60 * 1000;
 
 /**
  * 교실 전용 접속 URL 기본 도메인 (표시 및 복사용)
@@ -395,15 +395,21 @@ export interface LoginCooldownState {
   lockedUntil: number;
 }
 
-export function loadLoginCooldown(): LoginCooldownState {
+function getCooldownStorageKey(scopeKey?: string): string {
+  const clean = scopeKey ? scopeKey.trim().toLowerCase() : '';
+  return clean ? `${STORAGE_KEYS.LOGIN_COOLDOWN}:${clean}` : STORAGE_KEYS.LOGIN_COOLDOWN;
+}
+
+export function loadLoginCooldown(scopeKey?: string): LoginCooldownState {
+  const storageKey = getCooldownStorageKey(scopeKey);
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.LOGIN_COOLDOWN);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return { failCount: 0, lockedUntil: 0 };
     const parsed = JSON.parse(raw) as Partial<LoginCooldownState>;
     const failCount = typeof parsed.failCount === 'number' ? parsed.failCount : 0;
     const lockedUntil = typeof parsed.lockedUntil === 'number' ? parsed.lockedUntil : 0;
     if (lockedUntil > 0 && Date.now() >= lockedUntil) {
-      localStorage.removeItem(STORAGE_KEYS.LOGIN_COOLDOWN);
+      localStorage.removeItem(storageKey);
       return { failCount: 0, lockedUntil: 0 };
     }
     return { failCount, lockedUntil };
@@ -412,16 +418,24 @@ export function loadLoginCooldown(): LoginCooldownState {
   }
 }
 
-export function saveLoginCooldown(state: LoginCooldownState): void {
+export function saveLoginCooldown(state: LoginCooldownState, scopeKey?: string): void {
+  const storageKey = getCooldownStorageKey(scopeKey);
   try {
     if (state.failCount === 0 && state.lockedUntil === 0) {
-      localStorage.removeItem(STORAGE_KEYS.LOGIN_COOLDOWN);
+      localStorage.removeItem(storageKey);
     } else {
-      localStorage.setItem(STORAGE_KEYS.LOGIN_COOLDOWN, JSON.stringify(state));
+      localStorage.setItem(storageKey, JSON.stringify(state));
     }
   } catch {
     // 무시
   }
+}
+
+export function formatKoreanLockoutRemaining(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${String(min).padStart(2, '0')}분 ${String(sec).padStart(2, '0')}초`;
 }
 
 export function loadCustomExpirationPresets(): CustomExpirationPreset[] {

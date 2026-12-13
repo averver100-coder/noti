@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -17,15 +17,12 @@ import {
   User,
 } from 'lucide-react';
 import {
-  LOGIN_LOCKOUT_MS,
-  LOGIN_MAX_FAILURES,
   getStoredGasUrl,
   getStoredLastLoginId,
-  loadLoginCooldown,
   saveLastLoginId,
-  saveLoginCooldown,
 } from '../../constants/config';
-import { GasApiError, loginUser, logoutUser } from '../../services/gasApi';
+import { usePinLockout } from '../../hooks/usePinLockout';
+import { loginUser, logoutUser } from '../../services/gasApi';
 import type { AuthSession } from '../../types';
 import { BrandLogo } from '../common/BrandLogo';
 import { ChangePinModal } from '../common/ChangePinModal';
@@ -39,13 +36,6 @@ interface PinLockScreenProps {
   onOpenSuperLogin: () => void;
   onBackToDeviceSetup?: () => void;
   backButtonLabel?: string;
-}
-
-function formatRemainingTime(ms: number): string {
-  const totalSec = Math.max(0, Math.ceil(ms / 1000));
-  const min = Math.floor(totalSec / 60);
-  const sec = totalSec % 60;
-  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
 export const PinLockScreen: React.FC<PinLockScreenProps> = ({
@@ -67,26 +57,20 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const [cooldown, setCooldown] = useState(() => loadLoginCooldown());
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  const isLockedOut = cooldown.lockedUntil > nowMs;
-  const remainingMs = Math.max(0, cooldown.lockedUntil - nowMs);
-
-  useEffect(() => {
-    if (cooldown.lockedUntil <= 0) return;
-    const timer = window.setInterval(() => {
-      const current = Date.now();
-      setNowMs(current);
-      if (current >= cooldown.lockedUntil) {
-        const cleared = { failCount: 0, lockedUntil: 0 };
-        setCooldown(cleared);
-        saveLoginCooldown(cleared);
-        setError('');
-      }
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [cooldown.lockedUntil]);
+  const trimmedId = identifier.trim();
+  const {
+    isLockedOut,
+    lockBannerTitle,
+    lockBannerMessage,
+    applyPinError,
+    resetLockout,
+  } = usePinLockout({
+    scopeKey: trimmedId ? `user:${trimmedId}` : 'login_default',
+    serverIdentifier: trimmedId || undefined,
+    enabled: true,
+    syncDebounceMs: 450,
+    onUnlock: () => setError(''),
+  });
 
   const attemptLogin = async (pinToVerify: string) => {
     if (submitting || isLockedOut) return;
@@ -121,35 +105,17 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
           return;
         }
         saveLastLoginId(cleanId);
-        const cleared = { failCount: 0, lockedUntil: 0 };
-        setCooldown(cleared);
-        saveLoginCooldown(cleared);
+        resetLockout();
         onLoginSuccess({ token: res.token, user: res.user });
       } else {
         setError('로그인 응답을 확인할 수 없습니다.');
       }
     } catch (err) {
-      if (err instanceof GasApiError && err.authFailed) {
-        const nextFail = cooldown.failCount + 1;
-        if (nextFail >= LOGIN_MAX_FAILURES) {
-          const lockedUntil = Date.now() + LOGIN_LOCKOUT_MS;
-          const nextState = { failCount: nextFail, lockedUntil };
-          setCooldown(nextState);
-          saveLoginCooldown(nextState);
-          setNowMs(Date.now());
-          setError('로그인 5회 연속 실패로 3분간 입력이 잠금되었습니다.');
-        } else {
-          const nextState = { failCount: nextFail, lockedUntil: 0 };
-          setCooldown(nextState);
-          saveLoginCooldown(nextState);
-          setError(
-            `${err.message} (실패 ${nextFail}/${LOGIN_MAX_FAILURES}회 · 5회 실패 시 3분 잠금)`,
-          );
-        }
+      const result = applyPinError(err, 'PIN 번호가 올바르지 않습니다.');
+      if (result.handled) {
         setPin('');
-      } else {
-        setError(err instanceof Error ? err.message : '로그인 중 오류가 발생했습니다.');
       }
+      setError(result.locked ? '' : result.message);
     } finally {
       setSubmitting(false);
     }
@@ -239,16 +205,12 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
           {isLockedOut && (
             <div
               role="alert"
-              className="mt-4 flex items-center gap-3 rounded-xl border border-rose-500/50 bg-rose-500/15 p-3.5 text-xs text-rose-200"
+              className="mt-4 flex items-center gap-3 rounded-xl border border-rose-500/50 bg-rose-500/15 p-3.5 text-xs text-rose-200 break-keep"
             >
               <ShieldAlert className="h-5 w-5 shrink-0 text-rose-400" />
               <div>
-                <p className="font-bold text-rose-100">
-                  로그인 5회 연속 실패로 입력이 일시 잠금되었습니다.
-                </p>
-                <p className="mt-0.5 font-mono-tabular text-rose-300">
-                  남은 대기 시간: <strong>{formatRemainingTime(remainingMs)}</strong>
-                </p>
+                <p className="font-bold text-rose-100">{lockBannerTitle}</p>
+                <p className="mt-0.5 font-mono-tabular text-rose-200">{lockBannerMessage}</p>
               </div>
             </div>
           )}

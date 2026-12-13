@@ -1056,6 +1056,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <ChangePinModal
         isOpen={isChangePinOpen}
         authToken={authToken}
+        userId={currentUser.userId}
         userName={currentUser.name}
         onClose={() => setIsChangePinOpen(false)}
         onAuthError={handleAuthError}

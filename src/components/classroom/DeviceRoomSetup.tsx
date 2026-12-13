@@ -18,15 +18,12 @@ import {
   X,
 } from 'lucide-react';
 import {
-  LOGIN_LOCKOUT_MS,
-  LOGIN_MAX_FAILURES,
   getStoredGasUrl,
   loadCachedPublicRooms,
-  loadLoginCooldown,
   saveCachedPublicRooms,
-  saveLoginCooldown,
 } from '../../constants/config';
-import { GasApiError, fetchPublicRooms, verifyClassSetupPin } from '../../services/gasApi';
+import { usePinLockout } from '../../hooks/usePinLockout';
+import { fetchPublicRooms, verifyClassSetupPin } from '../../services/gasApi';
 import type { PublicRoom } from '../../types';
 import {
   type BoardGroupId,
@@ -58,13 +55,6 @@ const FILTER_CHIPS: { id: FilterGroup; label: string }[] = [
   { id: 'special', label: '특별실' },
 ];
 
-function formatRemainingTime(ms: number): string {
-  const totalSec = Math.max(0, Math.ceil(ms / 1000));
-  const min = Math.floor(totalSec / 60);
-  const sec = totalSec % 60;
-  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
-}
-
 export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
   gasUrlVersion,
   onSelectFixedRoom,
@@ -79,11 +69,19 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
   const [showSetupPin, setShowSetupPin] = useState<boolean>(false);
   const [verifyingPin, setVerifyingPin] = useState<boolean>(false);
   const [pinError, setPinError] = useState<string>('');
-  const [cooldown, setCooldown] = useState(() => loadLoginCooldown());
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const isLockedOut = cooldown.lockedUntil > nowMs;
-  const remainingMs = Math.max(0, cooldown.lockedUntil - nowMs);
+  const {
+    isLockedOut,
+    lockBannerTitle,
+    lockBannerMessage,
+    applyPinError,
+    resetLockout,
+  } = usePinLockout({
+    scopeKey: 'class_setup',
+    serverScope: 'class_setup',
+    enabled: !isSetupVerified,
+    onUnlock: () => setPinError(''),
+  });
 
   const [rooms, setRooms] = useState<PublicRoom[]>(() => loadCachedPublicRooms());
   const [loading, setLoading] = useState<boolean>(Boolean(gasUrl));
@@ -92,21 +90,6 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
   const [activeGroup, setActiveGroup] = useState<FilterGroup>('ALL');
   const [manualRoomInput, setManualRoomInput] = useState<string>('');
   const [pendingRoom, setPendingRoom] = useState<PublicRoom | null>(null);
-
-  useEffect(() => {
-    if (cooldown.lockedUntil <= 0) return;
-    const timer = window.setInterval(() => {
-      const current = Date.now();
-      setNowMs(current);
-      if (current >= cooldown.lockedUntil) {
-        const cleared = { failCount: 0, lockedUntil: 0 };
-        setCooldown(cleared);
-        saveLoginCooldown(cleared);
-        setPinError('');
-      }
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [cooldown.lockedUntil]);
 
   const attemptVerifySetupPin = async (pinToVerify: string) => {
     if (verifyingPin || isLockedOut) return;
@@ -127,9 +110,7 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
     try {
       const res = await verifyClassSetupPin(currentUrl, pinToVerify);
       if (res.ok) {
-        const cleared = { failCount: 0, lockedUntil: 0 };
-        setCooldown(cleared);
-        saveLoginCooldown(cleared);
+        resetLockout();
         setSetupPin('');
         setIsSetupVerified(true);
         return;
@@ -138,28 +119,8 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
       setPinError(res.error || '교직원 PIN 번호가 일치하지 않습니다.');
     } catch (err) {
       setSetupPin('');
-      if (err instanceof GasApiError && err.authFailed) {
-        const nextFail = cooldown.failCount + 1;
-        if (nextFail >= LOGIN_MAX_FAILURES) {
-          const lockedUntil = Date.now() + LOGIN_LOCKOUT_MS;
-          const nextState = { failCount: nextFail, lockedUntil };
-          setCooldown(nextState);
-          saveLoginCooldown(nextState);
-          setNowMs(Date.now());
-          setPinError('PIN 번호 5회 연속 오류로 3분간 입력이 잠금되었습니다.');
-        } else {
-          const nextState = { failCount: nextFail, lockedUntil: 0 };
-          setCooldown(nextState);
-          saveLoginCooldown(nextState);
-          setPinError(
-            `${err.message} (실패 ${nextFail}/${LOGIN_MAX_FAILURES}회 · 5회 실패 시 3분 잠금)`,
-          );
-        }
-      } else {
-        setPinError(
-          err instanceof Error ? err.message : 'PIN 인증 확인 중 오류가 발생했습니다.',
-        );
-      }
+      const result = applyPinError(err, 'PIN 번호가 올바르지 않습니다.');
+      setPinError(result.locked ? '' : result.message);
     } finally {
       setVerifyingPin(false);
     }
@@ -356,12 +317,8 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
               >
                 <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
                 <div>
-                  <p className="font-bold text-rose-100">
-                    PIN 번호 5회 연속 실패로 입력이 일시 잠금되었습니다.
-                  </p>
-                  <p className="mt-0.5 font-mono-tabular text-rose-300">
-                    남은 대기 시간: <strong>{formatRemainingTime(remainingMs)}</strong>
-                  </p>
+                  <p className="font-bold text-rose-100">{lockBannerTitle}</p>
+                  <p className="mt-0.5 font-mono-tabular text-rose-200">{lockBannerMessage}</p>
                 </div>
               </div>
             )}

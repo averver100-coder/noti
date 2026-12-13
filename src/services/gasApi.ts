@@ -8,6 +8,7 @@ import type {
   LoginResponse,
   NoticeType,
   ParsedBoardInput,
+  PinLockStatusResponse,
   PingResponse,
   PublicRoomsResponse,
   PublicStaffListResponse,
@@ -18,15 +19,35 @@ import type {
   UsersResponse,
 } from '../types';
 
+export interface GasApiErrorOptions {
+  authFailed?: boolean;
+  authRequired?: boolean;
+  locked?: boolean;
+  remainingSeconds?: number;
+  failCount?: number;
+  remainingAttempts?: number;
+  maxAttempts?: number;
+}
+
 export class GasApiError extends Error {
   authFailed?: boolean;
   authRequired?: boolean;
+  locked?: boolean;
+  remainingSeconds?: number;
+  failCount?: number;
+  remainingAttempts?: number;
+  maxAttempts?: number;
 
-  constructor(message: string, options?: { authFailed?: boolean; authRequired?: boolean }) {
+  constructor(message: string, options?: GasApiErrorOptions) {
     super(message);
     this.name = 'GasApiError';
     this.authFailed = options?.authFailed;
     this.authRequired = options?.authRequired;
+    this.locked = options?.locked;
+    this.remainingSeconds = options?.remainingSeconds;
+    this.failCount = options?.failCount;
+    this.remainingAttempts = options?.remainingAttempts;
+    this.maxAttempts = options?.maxAttempts;
   }
 }
 
@@ -69,13 +90,24 @@ async function fetchJsonGet<T>(url: string): Promise<T> {
       const data = JSON.parse(text) as T & {
         ok?: boolean;
         error?: string;
+        message?: string;
         authFailed?: boolean;
         authRequired?: boolean;
+        locked?: boolean;
+        remainingSeconds?: number;
+        failCount?: number;
+        remainingAttempts?: number;
+        maxAttempts?: number;
       };
       if (data && data.ok === false) {
-        throw new GasApiError(data.error || 'GAS 처리 중 오류가 발생했습니다.', {
+        throw new GasApiError(data.error || data.message || 'GAS 처리 중 오류가 발생했습니다.', {
           authFailed: data.authFailed,
           authRequired: data.authRequired,
+          locked: data.locked,
+          remainingSeconds: data.remainingSeconds,
+          failCount: data.failCount,
+          remainingAttempts: data.remainingAttempts,
+          maxAttempts: data.maxAttempts,
         });
       }
       return data;
@@ -128,13 +160,24 @@ async function postJsonGas<T>(baseUrl: string, payload: Record<string, unknown>)
       const data = JSON.parse(text) as T & {
         ok?: boolean;
         error?: string;
+        message?: string;
         authFailed?: boolean;
         authRequired?: boolean;
+        locked?: boolean;
+        remainingSeconds?: number;
+        failCount?: number;
+        remainingAttempts?: number;
+        maxAttempts?: number;
       };
       if (data && data.ok === false) {
-        throw new GasApiError(data.error || '요청 처리에 실패했습니다.', {
+        throw new GasApiError(data.error || data.message || '요청 처리에 실패했습니다.', {
           authFailed: data.authFailed,
           authRequired: data.authRequired,
+          locked: data.locked,
+          remainingSeconds: data.remainingSeconds,
+          failCount: data.failCount,
+          remainingAttempts: data.remainingAttempts,
+          maxAttempts: data.maxAttempts,
         });
       }
       return data;
@@ -194,11 +237,23 @@ export async function loginUser(
 export async function verifyClassSetupPin(
   gasUrl: string,
   pin: string,
-): Promise<{ ok: boolean; authFailed?: boolean; error?: string }> {
-  return postJsonGas<{ ok: boolean; authFailed?: boolean; error?: string }>(gasUrl, {
+): Promise<{ ok: boolean; authFailed?: boolean; locked?: boolean; remainingSeconds?: number; error?: string }> {
+  return postJsonGas<{ ok: boolean; authFailed?: boolean; locked?: boolean; remainingSeconds?: number; error?: string }>(gasUrl, {
     action: 'verifyClassSetupPin',
     pin: pin.trim(),
   });
+}
+
+export async function fetchPinLockStatus(
+  gasUrl: string,
+  params: { scope?: 'class_setup'; userId?: string; identifier?: string },
+): Promise<PinLockStatusResponse> {
+  const query: Record<string, string> = { action: 'pinLockStatus' };
+  if (params.scope) query.scope = params.scope;
+  if (params.userId?.trim()) query.userId = params.userId.trim();
+  if (params.identifier?.trim()) query.identifier = params.identifier.trim();
+  const url = buildGetUrl(gasUrl, query);
+  return fetchJsonGet<PinLockStatusResponse>(url);
 }
 
 export async function logoutUser(gasUrl: string, authToken: string): Promise<void> {

@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, EyeOff, KeyRound, Loader2, Lock, User, X } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Loader2, Lock, ShieldAlert, User, X } from 'lucide-react';
 import { getStoredGasUrl } from '../../constants/config';
+import { usePinLockout } from '../../hooks/usePinLockout';
 import { GasApiError, changePin } from '../../services/gasApi';
 
 interface ChangePinModalProps {
   isOpen: boolean;
   authToken?: string;
+  userId?: string;
   userName?: string;
   defaultIdentifier?: string;
   onClose: () => void;
@@ -16,6 +18,7 @@ interface ChangePinModalProps {
 export const ChangePinModal: React.FC<ChangePinModalProps> = ({
   isOpen,
   authToken,
+  userId,
   userName,
   defaultIdentifier = '',
   onClose,
@@ -33,6 +36,28 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
   const [showConfirm, setShowConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  const trimmedId = identifier.trim();
+  const lockScope = userId?.trim()
+    ? `user:${userId.trim()}`
+    : trimmedId
+      ? `user:${trimmedId}`
+      : 'change_pin';
+
+  const {
+    isLockedOut,
+    lockBannerTitle,
+    lockBannerMessage,
+    applyPinError,
+    resetLockout,
+  } = usePinLockout({
+    scopeKey: lockScope,
+    serverUserId: userId?.trim() || undefined,
+    serverIdentifier: !userId?.trim() && trimmedId ? trimmedId : undefined,
+    enabled: isOpen,
+    syncDebounceMs: userId?.trim() ? 0 : 450,
+    onUnlock: () => setError(''),
+  });
 
   useEffect(() => {
     if (!isOpen) return;
@@ -62,7 +87,7 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || isLockedOut) return;
 
     const gasUrl = getStoredGasUrl();
     if (!gasUrl) {
@@ -106,12 +131,17 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
         currentPin,
         newPin,
       });
+      resetLockout();
       onSuccess(isPreLogin ? cleanId : undefined);
     } catch (err) {
       if (err instanceof GasApiError && err.authRequired && onAuthError?.(err)) {
         return;
       }
-      setError(err instanceof Error ? err.message : 'PIN 변경 중 오류가 발생했습니다.');
+      const result = applyPinError(err, '현재 PIN 번호가 올바르지 않습니다.');
+      if (result.handled) {
+        setCurrentPin('');
+      }
+      setError(result.locked ? '' : result.message);
     } finally {
       setSubmitting(false);
     }
@@ -163,6 +193,19 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
               : '현재 PIN 번호를 확인한 뒤 새로 사용할 숫자 4자리 PIN 번호를 입력해 주세요.'}
           </p>
 
+          {isLockedOut && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 break-keep"
+            >
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <div>
+                <p className="font-bold text-rose-900">{lockBannerTitle}</p>
+                <p className="mt-0.5 font-mono-tabular text-rose-700">{lockBannerMessage}</p>
+              </div>
+            </div>
+          )}
+
           {/* 0. 미로그인 상태일 때만 사용자 ID 입력칸 표시 */}
           {isPreLogin && (
             <div>
@@ -177,7 +220,7 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
                 id="change-pin-identifier"
                 type="text"
                 autoFocus
-                disabled={submitting}
+                disabled={submitting || isLockedOut}
                 value={identifier}
                 onChange={(e) => {
                   setIdentifier(e.target.value);
@@ -207,7 +250,7 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
                 maxLength={4}
                 autoComplete="current-password"
                 autoFocus={!isPreLogin}
-                disabled={submitting}
+                disabled={submitting || isLockedOut}
                 value={currentPin}
                 onChange={(e) => {
                   setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 4));
@@ -244,7 +287,7 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
                 pattern="[0-9]*"
                 maxLength={4}
                 autoComplete="new-password"
-                disabled={submitting}
+                disabled={submitting || isLockedOut}
                 value={newPin}
                 onChange={(e) => {
                   setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4));
@@ -281,7 +324,7 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
                 pattern="[0-9]*"
                 maxLength={4}
                 autoComplete="new-password"
-                disabled={submitting}
+                disabled={submitting || isLockedOut}
                 value={confirmPin}
                 onChange={(e) => {
                   setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4));
@@ -301,7 +344,7 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
             </div>
           </div>
 
-          {error && (
+          {error && !isLockedOut && (
             <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 break-keep" role="alert">
               {error}
             </p>
@@ -318,7 +361,7 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || isLockedOut}
               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#14325C] px-5 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#1B4278] disabled:opacity-50 cursor-pointer"
             >
               {submitting ? (

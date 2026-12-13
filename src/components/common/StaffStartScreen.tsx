@@ -17,17 +17,13 @@ import {
   X,
 } from 'lucide-react';
 import {
-  LOGIN_LOCKOUT_MS,
-  LOGIN_MAX_FAILURES,
   getStoredGasUrl,
   loadCachedPublicRooms,
-  loadLoginCooldown,
   saveCachedPublicRooms,
   saveLastLoginId,
-  saveLoginCooldown,
 } from '../../constants/config';
+import { usePinLockout } from '../../hooks/usePinLockout';
 import {
-  GasApiError,
   fetchPublicRooms,
   fetchPublicStaffList,
   loginUser,
@@ -49,13 +45,6 @@ interface StaffStartScreenProps {
 
 type StepState = 'name' | 'disambiguate' | 'pin';
 
-function formatRemainingTime(ms: number): string {
-  const totalSec = Math.max(0, Math.ceil(ms / 1000));
-  const min = Math.floor(totalSec / 60);
-  const sec = totalSec % 60;
-  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
-}
-
 export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
   onResolvedSession,
   onOpenGasSettings,
@@ -74,9 +63,6 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const [cooldown, setCooldown] = useState(() => loadLoginCooldown());
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
   const [staffDirectory, setStaffDirectory] = useState<PublicStaffEntry[]>([]);
   const [cachedRooms, setCachedRooms] = useState(() => loadCachedPublicRooms());
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -84,8 +70,19 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
   const autocompleteRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  const isLockedOut = cooldown.lockedUntil > nowMs;
-  const remainingMs = Math.max(0, cooldown.lockedUntil - nowMs);
+  const isPinPromptActive = Boolean(selectedUser && (step === 'pin' || teacherPinModalOpen));
+  const {
+    isLockedOut,
+    lockBannerTitle,
+    lockBannerMessage,
+    applyPinError,
+    resetLockout,
+  } = usePinLockout({
+    scopeKey: selectedUser ? `user:${selectedUser.userId}` : 'staff_default',
+    serverUserId: selectedUser?.userId,
+    enabled: isPinPromptActive,
+    onUnlock: () => setError(''),
+  });
 
   const cachedRoomMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -152,21 +149,6 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
     document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
-
-  useEffect(() => {
-    if (cooldown.lockedUntil <= 0) return;
-    const timer = window.setInterval(() => {
-      const current = Date.now();
-      setNowMs(current);
-      if (current >= cooldown.lockedUntil) {
-        const cleared = { failCount: 0, lockedUntil: 0 };
-        setCooldown(cleared);
-        saveLoginCooldown(cleared);
-        setError('');
-      }
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [cooldown.lockedUntil]);
 
   const formatCandidateSubtitle = (candidate: UserEntryCandidate): string => {
     if (candidate.role === 'TEACHER') {
@@ -238,9 +220,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
 
       if (res.status === 'authenticated' && res.token && res.user) {
         saveLastLoginId(res.user.name || res.user.userId);
-        const cleared = { failCount: 0, lockedUntil: 0 };
-        setCooldown(cleared);
-        saveLoginCooldown(cleared);
+        resetLockout();
         onResolvedSession({
           token: res.token,
           user: res.user,
@@ -377,9 +357,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
     try {
       const res = await loginUser(currentGasUrl, selectedUser.userId, pinToVerify);
       if (res.ok && res.token && res.user) {
-        const cleared = { failCount: 0, lockedUntil: 0 };
-        setCooldown(cleared);
-        saveLoginCooldown(cleared);
+        resetLockout();
         saveLastLoginId(res.user.name || res.user.userId);
         onResolvedSession({
           token: res.token,
@@ -393,30 +371,8 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
       setError(res.error || 'PIN 번호가 올바르지 않습니다.');
     } catch (err) {
       setPin('');
-      if (err instanceof GasApiError && err.authFailed) {
-        const nextCount = cooldown.failCount + 1;
-        if (nextCount >= LOGIN_MAX_FAILURES) {
-          const lockedUntil = Date.now() + LOGIN_LOCKOUT_MS;
-          const nextState = { failCount: nextCount, lockedUntil };
-          setCooldown(nextState);
-          saveLoginCooldown(nextState);
-          setNowMs(Date.now());
-          setError('PIN 번호 5회 오류로 3분간 입력이 제한됩니다.');
-        } else {
-          const nextState = { failCount: nextCount, lockedUntil: 0 };
-          setCooldown(nextState);
-          saveLoginCooldown(nextState);
-          setError(
-            `PIN 번호가 올바르지 않습니다. (${nextCount}/${LOGIN_MAX_FAILURES}회 오류)`,
-          );
-        }
-      } else {
-        setError(
-          err instanceof Error
-            ? err.message
-            : '인증 처리 중 오류가 발생했습니다.',
-        );
-      }
+      const result = applyPinError(err, 'PIN 번호가 올바르지 않습니다.');
+      setError(result.locked ? '' : result.message);
     } finally {
       setSubmitting(false);
     }
@@ -676,15 +632,14 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                 </div>
 
                 {isLockedOut && (
-                  <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-200 break-keep">
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-200 break-keep"
+                  >
                     <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
                     <div>
-                      <p className="font-bold text-rose-100">
-                        PIN 오류 5회 초과로 입력이 잠겼습니다.
-                      </p>
-                      <p className="mt-0.5 font-mono-tabular text-rose-300">
-                        남은 대기 시간: {formatRemainingTime(remainingMs)}
-                      </p>
+                      <p className="font-bold text-rose-100">{lockBannerTitle}</p>
+                      <p className="mt-0.5 font-mono-tabular text-rose-200">{lockBannerMessage}</p>
                     </div>
                   </div>
                 )}
@@ -729,7 +684,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                   </div>
                 )}
 
-                {error && (
+                {error && !isLockedOut && (
                   <div
                     role="alert"
                     className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200 break-keep"
@@ -770,8 +725,8 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsChangePinOpen(true)}
-                    disabled={submitting}
-                    className="inline-flex items-center gap-1 font-medium text-amber-300/90 hover:text-amber-200 transition-colors cursor-pointer"
+                    disabled={submitting || isLockedOut}
+                    className="inline-flex items-center gap-1 font-medium text-amber-300/90 hover:text-amber-200 disabled:opacity-45 transition-colors cursor-pointer"
                   >
                     <KeyRound className="h-3.5 w-3.5" />
                     개인 PIN 번호 변경
@@ -852,12 +807,8 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                 >
                   <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
                   <div>
-                    <p className="font-bold text-rose-100">
-                      PIN 오류 5회 초과로 입력이 잠겼습니다.
-                    </p>
-                    <p className="mt-0.5 font-mono-tabular text-rose-300">
-                      남은 대기 시간: {formatRemainingTime(remainingMs)}
-                    </p>
+                    <p className="font-bold text-rose-100">{lockBannerTitle}</p>
+                    <p className="mt-0.5 font-mono-tabular text-rose-200">{lockBannerMessage}</p>
                   </div>
                 </div>
               )}
@@ -903,7 +854,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                 </div>
               )}
 
-              {error && (
+              {error && !isLockedOut && (
                 <div
                   role="alert"
                   className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200 break-keep"
@@ -943,8 +894,8 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsChangePinOpen(true)}
-                  disabled={submitting}
-                  className="inline-flex items-center gap-1 font-medium text-amber-300/90 hover:text-amber-200 transition-colors cursor-pointer"
+                  disabled={submitting || isLockedOut}
+                  className="inline-flex items-center gap-1 font-medium text-amber-300/90 hover:text-amber-200 disabled:opacity-45 transition-colors cursor-pointer"
                 >
                   <KeyRound className="h-3.5 w-3.5" />
                   개인 PIN 번호 변경
@@ -958,6 +909,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
       <ChangePinModal
         isOpen={isChangePinOpen}
         onClose={() => setIsChangePinOpen(false)}
+        userId={selectedUser?.userId}
         userName={selectedUser?.name}
         defaultIdentifier={selectedUser?.userId || ''}
         onSuccess={() => {

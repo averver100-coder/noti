@@ -103,6 +103,7 @@ export type AuditActionType =
   | '자동회수설정변경'
   | '위젯설정변경'
   | 'PIN변경'
+  | 'PIN잠금'
   | string;
 
 export interface ClassPeriod {
@@ -229,6 +230,24 @@ export interface LoginResponse {
   token?: string;
   user?: AuthUser;
   authFailed?: boolean;
+  locked?: boolean;
+  remainingSeconds?: number;
+  failCount?: number;
+  remainingAttempts?: number;
+  maxAttempts?: number;
+  message?: string;
+  error?: string;
+}
+
+export interface PinLockStatusResponse {
+  ok: boolean;
+  serverTime?: string;
+  locked: boolean;
+  remainingSeconds: number;
+  failCount: number;
+  remainingAttempts: number;
+  maxAttempts: number;
+  message?: string;
   error?: string;
 }
 

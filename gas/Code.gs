@@ -14,6 +14,10 @@ const SHEET_SETTINGS = '시스템설정';
 const PROP_VERSION = 'DATA_VERSION';
 const SESSION_PREFIX = 'SES_';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12시간
+const PIN_LOCK_PREFIX = 'PIN_LOCK_';
+const PIN_MAX_FAILURES = 5;
+const PIN_LOCKOUT_MS = 10 * 60 * 1000; // 10분 (600초)
+const PIN_LOCKED_MESSAGE_ = 'PIN 입력 오류가 5회 누적되어 10분간 입력이 제한됩니다.';
 
 // 온라인 판정 기준 시간 (밀리초): 90초 이내 접속 시 온라인
 const ONLINE_THRESHOLD_MS = 90 * 1000;
@@ -816,6 +820,220 @@ function verifySession_(ss, token, allowedRoles) {
   return { ok: true, user: matchedUser };
 }
 
+function buildPinLockPropKey_(scopeKey) {
+  const raw = String(scopeKey || 'default');
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, raw, Utilities.Charset.UTF_8);
+  let hex = '';
+  for (let i = 0; i < digest.length; i++) {
+    const b = (digest[i] + 256) % 256;
+    hex += (b < 16 ? '0' : '') + b.toString(16);
+  }
+  return PIN_LOCK_PREFIX + hex;
+}
+
+function resolvePinLockScope_(users, cleanUserId, identifier) {
+  const targetId = normalizeText_(cleanUserId);
+  const targetIdent = normalizeText_(identifier);
+  const lowerTargetId = targetId.toLowerCase();
+  const lowerTargetIdent = targetIdent.toLowerCase();
+
+  if (Array.isArray(users)) {
+    if (targetId) {
+      for (let i = 0; i < users.length; i++) {
+        if (users[i].active && users[i].userId === targetId) {
+          return 'user:' + users[i].userId;
+        }
+      }
+    }
+    if (targetIdent) {
+      for (let i = 0; i < users.length; i++) {
+        const u = users[i];
+        if (!u.active) continue;
+        if (u.userId === targetIdent || u.userId.toLowerCase() === lowerTargetIdent || u.name === targetIdent) {
+          return 'user:' + u.userId;
+        }
+      }
+    }
+  }
+
+  return 'id:' + (lowerTargetId || lowerTargetIdent || 'unknown');
+}
+
+function getPinLockState_(scopeKey, nowMs) {
+  const currentMs = typeof nowMs === 'number' ? nowMs : Date.now();
+  const propKey = buildPinLockPropKey_(scopeKey);
+  const props = PropertiesService.getScriptProperties();
+  const raw = props.getProperty(propKey);
+
+  if (!raw) {
+    return {
+      locked: false,
+      remainingSeconds: 0,
+      failCount: 0,
+      remainingAttempts: PIN_MAX_FAILURES,
+      maxAttempts: PIN_MAX_FAILURES
+    };
+  }
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    props.deleteProperty(propKey);
+    return {
+      locked: false,
+      remainingSeconds: 0,
+      failCount: 0,
+      remainingAttempts: PIN_MAX_FAILURES,
+      maxAttempts: PIN_MAX_FAILURES
+    };
+  }
+
+  const lockedUntil = parsed && typeof parsed.lockedUntil === 'number' ? parsed.lockedUntil : 0;
+  if (lockedUntil > 0) {
+    if (currentMs >= lockedUntil) {
+      props.deleteProperty(propKey);
+      return {
+        locked: false,
+        remainingSeconds: 0,
+        failCount: 0,
+        remainingAttempts: PIN_MAX_FAILURES,
+        maxAttempts: PIN_MAX_FAILURES
+      };
+    }
+    const remainingSeconds = Math.max(1, Math.ceil((lockedUntil - currentMs) / 1000));
+    return {
+      locked: true,
+      remainingSeconds: remainingSeconds,
+      failCount: PIN_MAX_FAILURES,
+      remainingAttempts: 0,
+      maxAttempts: PIN_MAX_FAILURES
+    };
+  }
+
+  const failCount = Math.max(
+    0,
+    Math.min(PIN_MAX_FAILURES - 1, parsed && typeof parsed.failCount === 'number' ? parsed.failCount : 0)
+  );
+  return {
+    locked: false,
+    remainingSeconds: 0,
+    failCount: failCount,
+    remainingAttempts: Math.max(1, PIN_MAX_FAILURES - failCount),
+    maxAttempts: PIN_MAX_FAILURES
+  };
+}
+
+function cleanupExpiredPinLocks_(nowMs) {
+  const currentMs = typeof nowMs === 'number' ? nowMs : Date.now();
+  const props = PropertiesService.getScriptProperties();
+  const allProps = props.getProperties();
+  Object.keys(allProps).forEach(function (k) {
+    if (k.indexOf(PIN_LOCK_PREFIX) !== 0) return;
+    try {
+      const parsed = JSON.parse(allProps[k]);
+      const lockedUntil = parsed && typeof parsed.lockedUntil === 'number' ? parsed.lockedUntil : 0;
+      const updatedAt = parsed && typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0;
+      if ((lockedUntil > 0 && currentMs >= lockedUntil) || (lockedUntil === 0 && updatedAt > 0 && currentMs - updatedAt > 24 * 60 * 60 * 1000)) {
+        props.deleteProperty(k);
+      }
+    } catch (err) {
+      props.deleteProperty(k);
+    }
+  });
+}
+
+function recordPinFailure_(ss, scopeKey, auditLabel, nowMs) {
+  const currentMs = typeof nowMs === 'number' ? nowMs : Date.now();
+  const currentState = getPinLockState_(scopeKey, currentMs);
+  if (currentState.locked) {
+    return currentState;
+  }
+
+  const propKey = buildPinLockPropKey_(scopeKey);
+  const props = PropertiesService.getScriptProperties();
+  const nextFailCount = currentState.failCount + 1;
+
+  if (nextFailCount >= PIN_MAX_FAILURES) {
+    const lockedUntil = currentMs + PIN_LOCKOUT_MS;
+    props.setProperty(propKey, JSON.stringify({
+      failCount: PIN_MAX_FAILURES,
+      lockedUntil: lockedUntil,
+      updatedAt: currentMs
+    }));
+    cleanupExpiredPinLocks_(currentMs);
+    if (ss) {
+      writeAuditLog_(
+        ss,
+        '보안시스템',
+        'PIN잠금',
+        String(scopeKey || ''),
+        String(auditLabel || 'PIN 인증'),
+        '-',
+        'PIN 입력 오류 5회 누적으로 10분간 인증 잠금 처리됨'
+      );
+    }
+    return {
+      locked: true,
+      remainingSeconds: Math.ceil(PIN_LOCKOUT_MS / 1000),
+      failCount: PIN_MAX_FAILURES,
+      remainingAttempts: 0,
+      maxAttempts: PIN_MAX_FAILURES
+    };
+  }
+
+  props.setProperty(propKey, JSON.stringify({
+    failCount: nextFailCount,
+    lockedUntil: 0,
+    updatedAt: currentMs
+  }));
+
+  return {
+    locked: false,
+    remainingSeconds: 0,
+    failCount: nextFailCount,
+    remainingAttempts: PIN_MAX_FAILURES - nextFailCount,
+    maxAttempts: PIN_MAX_FAILURES
+  };
+}
+
+function clearPinFailures_(scopeKey) {
+  const propKey = buildPinLockPropKey_(scopeKey);
+  PropertiesService.getScriptProperties().deleteProperty(propKey);
+}
+
+function buildPinLockedResponse_(lockState) {
+  return jsonOutput_({
+    ok: false,
+    locked: true,
+    authFailed: true,
+    remainingSeconds: lockState.remainingSeconds,
+    failCount: PIN_MAX_FAILURES,
+    remainingAttempts: 0,
+    maxAttempts: PIN_MAX_FAILURES,
+    message: PIN_LOCKED_MESSAGE_,
+    error: PIN_LOCKED_MESSAGE_
+  });
+}
+
+function buildPinMismatchResponse_(failureState, prefixMessage) {
+  if (failureState.locked) {
+    return buildPinLockedResponse_(failureState);
+  }
+  const baseMsg = prefixMessage || 'PIN 번호가 올바르지 않습니다.';
+  const msg = baseMsg + ' (남은 시도: ' + failureState.remainingAttempts + '/' + PIN_MAX_FAILURES + '회)';
+  return jsonOutput_({
+    ok: false,
+    locked: false,
+    authFailed: true,
+    failCount: failureState.failCount,
+    remainingAttempts: failureState.remainingAttempts,
+    maxAttempts: PIN_MAX_FAILURES,
+    message: msg,
+    error: msg
+  });
+}
+
 function readBoards_(ss, nowMs) {
   const sheet = ss.getSheetByName(SHEET_BOARDS);
   const lastRow = sheet.getLastRow();
@@ -1264,6 +1482,41 @@ function doGet(e) {
       });
     }
 
+    if (action === 'pinLockStatus') {
+      const scopeParam = normalizeText_(params.scope);
+      const userIdParam = normalizeText_(params.userId);
+      const identifierParam = normalizeText_(params.identifier);
+
+      let scopeKey = '';
+      if (scopeParam === 'class_setup') {
+        scopeKey = 'class_setup';
+      } else if (userIdParam || identifierParam) {
+        const users = readUsers_(ss);
+        scopeKey = resolvePinLockScope_(users, userIdParam, identifierParam);
+      }
+
+      const lockState = scopeKey
+        ? getPinLockState_(scopeKey, nowMs)
+        : {
+            locked: false,
+            remainingSeconds: 0,
+            failCount: 0,
+            remainingAttempts: PIN_MAX_FAILURES,
+            maxAttempts: PIN_MAX_FAILURES
+          };
+
+      return jsonOutput_({
+        ok: true,
+        serverTime: nowIso,
+        locked: lockState.locked,
+        remainingSeconds: lockState.remainingSeconds,
+        failCount: lockState.failCount,
+        remainingAttempts: lockState.remainingAttempts,
+        maxAttempts: lockState.maxAttempts,
+        message: lockState.locked ? PIN_LOCKED_MESSAGE_ : ''
+      });
+    }
+
     if (action === 'adminSync') {
       const auth = verifySession_(ss, authToken, ['SUPER', 'ADMIN', 'TEACHER']);
       if (!auth.ok) {
@@ -1588,6 +1841,13 @@ function doPost(e) {
     // 0-0-1) /class 교실 전자칠판·교탁 PC 초기 세팅 시 교직원 4자리 PIN 검증
     if (action === 'verifyClassSetupPin') {
       const pin = normalizeText_(payload.pin);
+      const nowMs = now.getTime();
+      const scopeKey = 'class_setup';
+
+      const currentLock = getPinLockState_(scopeKey, nowMs);
+      if (currentLock.locked) {
+        return buildPinLockedResponse_(currentLock);
+      }
 
       if (!/^\d{4}$/.test(pin)) {
         return jsonOutput_({
@@ -1611,13 +1871,11 @@ function doPost(e) {
       }
 
       if (!matched) {
-        return jsonOutput_({
-          ok: false,
-          authFailed: true,
-          error: '일치하는 교직원 PIN 번호를 찾을 수 없습니다. 교직원 PIN 4자리를 확인해 주세요.'
-        });
+        const nextFailure = recordPinFailure_(ss, scopeKey, '교실 기기 등록(/class)', nowMs);
+        return buildPinMismatchResponse_(nextFailure, 'PIN 번호가 올바르지 않습니다.');
       }
 
+      clearPinFailures_(scopeKey);
       return jsonOutput_({
         ok: true
       });
@@ -1628,12 +1886,19 @@ function doPost(e) {
       const cleanUserId = normalizeText_(payload.userId);
       const identifier = normalizeText_(payload.identifier || payload.userId || payload.name);
       const pin = normalizeText_(payload.pin);
+      const nowMs = now.getTime();
 
       if (!identifier || !pin) {
         return jsonOutput_({ ok: false, error: '이름(또는 ID)과 PIN 4자리를 모두 입력해 주세요.' });
       }
 
       const users = readUsers_(ss);
+      const scopeKey = resolvePinLockScope_(users, cleanUserId, identifier);
+      const currentLock = getPinLockState_(scopeKey, nowMs);
+      if (currentLock.locked) {
+        return buildPinLockedResponse_(currentLock);
+      }
+
       let found = null;
       if (cleanUserId) {
         for (let i = 0; i < users.length; i++) {
@@ -1659,13 +1924,11 @@ function doPost(e) {
       }
 
       if (!found) {
-        return jsonOutput_({
-          ok: false,
-          authFailed: true,
-          error: '이름(ID) 또는 PIN 번호가 올바르지 않거나 비활성화된 계정입니다.'
-        });
+        const nextFailure = recordPinFailure_(ss, scopeKey, identifier, nowMs);
+        return buildPinMismatchResponse_(nextFailure, 'PIN 번호가 올바르지 않습니다.');
       }
 
+      clearPinFailures_(scopeKey);
       const token = createSession_(found);
       return jsonOutput_({
         ok: true,
@@ -1733,6 +1996,7 @@ function doPost(e) {
       const cleanToken = normalizeText_(payload.authToken);
       const currentPin = normalizeText_(payload.currentPin);
       const newPin = normalizeText_(payload.newPin);
+      const nowMs = now.getTime();
 
       if (!/^\d{4}$/.test(currentPin) || !/^\d{4}$/.test(newPin)) {
         return jsonOutput_({ ok: false, error: '현재 PIN과 새 PIN을 모두 숫자 4자리로 입력해 주세요.' });
@@ -1742,21 +2006,35 @@ function doPost(e) {
       }
 
       let targetUser = null;
+      let scopeKey = '';
       if (cleanToken) {
         const tokenAuth = verifySession_(ss, cleanToken, ['SUPER', 'ADMIN', 'TEACHER']);
         if (!tokenAuth.ok) {
           return jsonOutput_({ ok: false, authRequired: true, error: tokenAuth.error });
         }
-        if (currentPin !== (tokenAuth.user.pin || '2026')) {
-          return jsonOutput_({ ok: false, error: '현재 PIN 번호가 일치하지 않습니다.' });
+        scopeKey = 'user:' + tokenAuth.user.userId;
+        const currentLock = getPinLockState_(scopeKey, nowMs);
+        if (currentLock.locked) {
+          return buildPinLockedResponse_(currentLock);
         }
+        if (currentPin !== (tokenAuth.user.pin || '2026')) {
+          const nextFailure = recordPinFailure_(ss, scopeKey, formatActorLabel_(tokenAuth.user) + ' (PIN 변경)', nowMs);
+          return buildPinMismatchResponse_(nextFailure, '현재 PIN 번호가 일치하지 않습니다.');
+        }
+        clearPinFailures_(scopeKey);
         targetUser = tokenAuth.user;
       } else {
+        const cleanUserId = normalizeText_(payload.userId);
         const identifier = normalizeText_(payload.identifier || payload.userId || payload.name);
         if (!identifier) {
           return jsonOutput_({ ok: false, error: '교직원 이름 또는 사용자 ID를 입력해 주세요.' });
         }
         const users = readUsers_(ss);
+        scopeKey = resolvePinLockScope_(users, cleanUserId, identifier);
+        const currentLock = getPinLockState_(scopeKey, nowMs);
+        if (currentLock.locked) {
+          return buildPinLockedResponse_(currentLock);
+        }
         for (let i = 0; i < users.length; i++) {
           const u = users[i];
           if (!u.active) continue;
@@ -1766,12 +2044,10 @@ function doPost(e) {
           }
         }
         if (!targetUser) {
-          return jsonOutput_({
-            ok: false,
-            authFailed: true,
-            error: '이름(ID) 또는 현재 PIN 번호가 올바르지 않거나 비활성화된 계정입니다.'
-          });
+          const nextFailure = recordPinFailure_(ss, scopeKey, identifier + ' (PIN 변경)', nowMs);
+          return buildPinMismatchResponse_(nextFailure, '현재 PIN 번호가 올바르지 않습니다.');
         }
+        clearPinFailures_(scopeKey);
       }
 
       const userSheet = ss.getSheetByName(SHEET_USERS);
