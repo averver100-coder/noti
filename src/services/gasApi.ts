@@ -1,3 +1,4 @@
+import { serializeWidgetOrder } from '../constants/config';
 import type {
   AdminSyncResponse,
   AuditLogsResponse,
@@ -463,6 +464,7 @@ export async function updateWidgetSettings(
   authToken: string,
   standbyWidgets: StandbyWidgetSettings,
 ) {
+  const widgetOrder = serializeWidgetOrder(standbyWidgets.order);
   return postJsonGas<{
     ok: boolean;
     systemSettings: SystemSettings;
@@ -470,7 +472,10 @@ export async function updateWidgetSettings(
   }>(gasUrl, {
     action: 'updateWidgetSettings',
     authToken,
-    standbyWidgets,
+    standbyWidgets: {
+      ...standbyWidgets,
+      order: widgetOrder.split(',') as StandbyWidgetSettings['order'],
+    },
     neisEnabled: standbyWidgets.meal.enabled,
     neisOfficeCode: standbyWidgets.meal.officeCode,
     neisSchoolCode: standbyWidgets.meal.schoolCode,
@@ -478,6 +483,9 @@ export async function updateWidgetSettings(
     neisApiKey: standbyWidgets.meal.neisApiKey || '',
     widgetWeatherEnabled: standbyWidgets.weather.enabled,
     widgetMealEnabled: standbyWidgets.meal.enabled,
+    timetableEnabled: standbyWidgets.timetable.enabled,
+    ttimeApiUrl: standbyWidgets.timetable.apiUrl,
+    widgetOrder,
   });
 }
 

@@ -38,9 +38,16 @@ const DEFAULT_AUTO_EXPIRE_SCHEDULE_ = {
   fri: '15:30'
 };
 
-// 기본 대기 화면 중앙 위젯 설정 (날씨 · 학교 급식 · 학교 로고 슬라이더)
+// 기본 쌤타임(ttime.srider.kr) 공개 시간표 API 기본 URL
+const DEFAULT_TTIME_API_URL_ = 'https://ttime.srider.kr/api/public/timetable';
+
+// 기본 대기 화면 위젯 카드 표시 순서 (좌 -> 중 -> 우)
+const DEFAULT_WIDGET_ORDER_ = 'weather,meal,timetable';
+
+// 기본 대기 화면 중앙 위젯 설정 (날씨 · 학교 급식 · 학급 시간표 · 학교 로고 슬라이더)
 const DEFAULT_STANDBY_WIDGETS_ = {
   enabled: true,
+  order: ['weather', 'meal', 'timetable'],
   weather: {
     enabled: true,
     locationName: '서울특별시',
@@ -55,6 +62,10 @@ const DEFAULT_STANDBY_WIDGETS_ = {
     neisApiKey: '',
     customLunchMenu: '',
     customDinnerMenu: ''
+  },
+  timetable: {
+    enabled: true,
+    apiUrl: DEFAULT_TTIME_API_URL_
   },
   logoSlider: {
     enabled: true,
@@ -255,7 +266,10 @@ function ensureSystemSettingsSheet_(ss) {
     ['neisSchoolName', '', '나이스(NEIS) 연동 학교명'],
     ['neisApiKey', '', '나이스(NEIS) Open API 인증키 (선택)'],
     ['widgetWeatherEnabled', 'TRUE', '대기 화면 날씨 위젯 표시 여부'],
-    ['widgetMealEnabled', 'TRUE', '대기 화면 급식 위젯 표시 여부']
+    ['widgetMealEnabled', 'TRUE', '대기 화면 급식 위젯 표시 여부'],
+    ['timetableEnabled', 'TRUE', '대기 화면 학급 시간표 위젯 표시 여부'],
+    ['ttimeApiUrl', DEFAULT_TTIME_API_URL_, '쌤타임(ttime.srider.kr) 공개 시간표 API 기본 URL'],
+    ['widgetOrder', DEFAULT_WIDGET_ORDER_, '대기 화면 위젯 카드 표시 순서 (weather,meal,timetable)']
   ];
 
   const rowsToAppend = [];
@@ -331,6 +345,32 @@ function sanitizeAutoExpireSchedule_(raw) {
   return result;
 }
 
+function sanitizeWidgetOrder_(raw) {
+  const defaults = ['weather', 'meal', 'timetable'];
+  let tokens = [];
+  if (Array.isArray(raw)) {
+    tokens = raw;
+  } else if (typeof raw === 'string') {
+    tokens = raw.split(',');
+  }
+  const result = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const clean = normalizeText_(tokens[i]).toLowerCase();
+    if (
+      (clean === 'weather' || clean === 'meal' || clean === 'timetable') &&
+      result.indexOf(clean) === -1
+    ) {
+      result.push(clean);
+    }
+  }
+  for (let j = 0; j < defaults.length; j++) {
+    if (result.indexOf(defaults[j]) === -1) {
+      result.push(defaults[j]);
+    }
+  }
+  return result.join(',');
+}
+
 function sanitizeStandbyWidgets_(raw) {
   let obj = raw;
   if (typeof raw === 'string') {
@@ -351,6 +391,7 @@ function sanitizeStandbyWidgets_(raw) {
   const base = DEFAULT_STANDBY_WIDGETS_;
   const w = obj.weather && typeof obj.weather === 'object' ? obj.weather : {};
   const m = obj.meal && typeof obj.meal === 'object' ? obj.meal : {};
+  const t = obj.timetable && typeof obj.timetable === 'object' ? obj.timetable : {};
   const l = obj.logoSlider && typeof obj.logoSlider === 'object' ? obj.logoSlider : {};
 
   const lat = Number(w.latitude);
@@ -377,6 +418,7 @@ function sanitizeStandbyWidgets_(raw) {
 
   return {
     enabled: obj.enabled !== undefined ? Boolean(obj.enabled) : base.enabled,
+    order: sanitizeWidgetOrder_(obj.order).split(','),
     weather: {
       enabled: w.enabled !== undefined ? Boolean(w.enabled) : base.weather.enabled,
       locationName: normalizeText_(w.locationName) || base.weather.locationName,
@@ -391,6 +433,10 @@ function sanitizeStandbyWidgets_(raw) {
       neisApiKey: normalizeText_(m.neisApiKey),
       customLunchMenu: m.customLunchMenu !== undefined && m.customLunchMenu !== null ? String(m.customLunchMenu) : '',
       customDinnerMenu: m.customDinnerMenu !== undefined && m.customDinnerMenu !== null ? String(m.customDinnerMenu) : ''
+    },
+    timetable: {
+      enabled: t.enabled !== undefined ? Boolean(t.enabled) : base.timetable.enabled,
+      apiUrl: normalizeText_(t.apiUrl) || base.timetable.apiUrl
     },
     logoSlider: {
       enabled: l.enabled !== undefined ? Boolean(l.enabled) : base.logoSlider.enabled,
@@ -439,6 +485,12 @@ function readSystemSettings_(ss) {
   const neisEnabled = map.neisEnabled !== undefined
     ? toBool_(map.neisEnabled)
     : widgetMealEnabled;
+  const timetableEnabled = map.timetableEnabled !== undefined
+    ? toBool_(map.timetableEnabled)
+    : standbyWidgets.timetable.enabled;
+  const ttimeApiUrl = normalizeText_(map.ttimeApiUrl) || standbyWidgets.timetable.apiUrl || DEFAULT_TTIME_API_URL_;
+  const rawWidgetOrder = normalizeText_(map.widgetOrder);
+  const widgetOrder = sanitizeWidgetOrder_(rawWidgetOrder || standbyWidgets.order);
 
   standbyWidgets.weather.enabled = widgetWeatherEnabled;
   standbyWidgets.meal.enabled = widgetMealEnabled;
@@ -446,6 +498,9 @@ function readSystemSettings_(ss) {
   standbyWidgets.meal.schoolCode = neisSchoolCode;
   standbyWidgets.meal.schoolName = neisSchoolName;
   standbyWidgets.meal.neisApiKey = neisApiKey;
+  standbyWidgets.timetable.enabled = timetableEnabled;
+  standbyWidgets.timetable.apiUrl = ttimeApiUrl;
+  standbyWidgets.order = widgetOrder.split(',');
 
   const result = {};
   Object.keys(map).forEach(function (k) {
@@ -468,6 +523,9 @@ function readSystemSettings_(ss) {
   result.neisApiKey = neisApiKey;
   result.widgetWeatherEnabled = widgetWeatherEnabled;
   result.widgetMealEnabled = widgetMealEnabled;
+  result.timetableEnabled = timetableEnabled;
+  result.ttimeApiUrl = ttimeApiUrl;
+  result.widgetOrder = widgetOrder;
 
   return result;
 }
@@ -500,7 +558,10 @@ function upsertSystemSettings_(ss, patch) {
     neisSchoolName: '나이스(NEIS) 연동 학교명',
     neisApiKey: '나이스(NEIS) Open API 인증키 (선택)',
     widgetWeatherEnabled: '대기 화면 날씨 위젯 표시 여부',
-    widgetMealEnabled: '대기 화면 급식 위젯 표시 여부'
+    widgetMealEnabled: '대기 화면 급식 위젯 표시 여부',
+    timetableEnabled: '대기 화면 학급 시간표 위젯 표시 여부',
+    ttimeApiUrl: '쌤타임(ttime.srider.kr) 공개 시간표 API 기본 URL',
+    widgetOrder: '대기 화면 위젯 카드 표시 순서 (weather,meal,timetable)'
   };
 
   Object.keys(patch).forEach(function (key) {
@@ -1042,8 +1103,86 @@ function runScheduledAutoExpire() {
   return checkAutoExpireIfDue_(ss);
 }
 
+function resolveHubSilentMode_(systemSettings, nowDate) {
+  if (systemSettings && systemSettings.examSilentMode) {
+    return 'EXAM';
+  }
+  if (systemSettings && systemSettings.scheduleAutoSilent) {
+    const kstHHmm = Utilities.formatDate(nowDate, 'Asia/Seoul', 'HH:mm');
+    const parts = kstHHmm.split(':');
+    const currentMin = Number(parts[0]) * 60 + Number(parts[1]);
+    const periods =
+      Array.isArray(systemSettings.classPeriods) && systemSettings.classPeriods.length > 0
+        ? systemSettings.classPeriods
+        : DEFAULT_CLASS_PERIODS_;
+    for (let i = 0; i < periods.length; i++) {
+      const p = periods[i];
+      if (!p || !p.start || !p.end) continue;
+      const sParts = String(p.start).trim().split(':');
+      const eParts = String(p.end).trim().split(':');
+      if (sParts.length !== 2 || eParts.length !== 2) continue;
+      const startMin = Number(sParts[0]) * 60 + Number(sParts[1]);
+      const endMin = Number(eParts[0]) * 60 + Number(eParts[1]);
+      if (isNaN(startMin) || isNaN(endMin) || startMin >= endMin) continue;
+      if (currentMin >= startMin && currentMin < endMin) {
+        return 'CLASS';
+      }
+    }
+  }
+  return 'NORMAL';
+}
+
+function buildHubSummary_(ss, now) {
+  const nowMs = now.getTime();
+  checkAutoExpireIfDue_(ss);
+
+  const boards = readBoards_(ss, nowMs);
+  const hubOnlineThresholdMs = 3 * 60 * 1000;
+  let onlineBoards = 0;
+  for (let i = 0; i < boards.length; i++) {
+    const lastSeen = boards[i].lastSeen;
+    if (!lastSeen) continue;
+    const parsed = Date.parse(lastSeen);
+    if (!isNaN(parsed) && (nowMs - parsed) <= hubOnlineThresholdMs) {
+      onlineBoards++;
+    }
+  }
+
+  const allNotices = readNotices_(ss);
+  let activeNotices = 0;
+  let urgentNotices = 0;
+  for (let j = 0; j < allNotices.length; j++) {
+    const n = allNotices[j];
+    if (!n.active) continue;
+    if (n.scheduledAt) {
+      const schedMs = Date.parse(n.scheduledAt);
+      if (!isNaN(schedMs) && nowMs < schedMs) continue;
+    }
+    if (n.expiresAt) {
+      const expMs = Date.parse(n.expiresAt);
+      if (!isNaN(expMs) && nowMs >= expMs) continue;
+    }
+    activeNotices++;
+    if (n.type === '긴급공지') {
+      urgentNotices++;
+    }
+  }
+
+  const systemSettings = readSystemSettings_(ss);
+  const silentMode = resolveHubSilentMode_(systemSettings, now);
+
+  return {
+    totalBoards: boards.length,
+    onlineBoards: onlineBoards,
+    activeNotices: activeNotices,
+    urgentNotices: urgentNotices,
+    silentMode: silentMode
+  };
+}
+
 /**
  * GET 요청 처리:
+ * - 파라미터 없음 또는 action=hubSummary: 통합관제센터 요약 정보 반환
  * - action=ping: 연동 테스트
  * - action=adminSync: 로그인된 관리자/교사 데이터 조회
  * - action=getAuditLogs: 감사로그 조회 (SUPER)
@@ -1060,6 +1199,15 @@ function doGet(e) {
     const nowIso = now.toISOString();
     const nowMs = now.getTime();
     const ss = ensureSheetsReady_();
+
+    if (action === 'hubSummary' || (!action && !room)) {
+      return jsonOutput_({
+        ok: true,
+        serverTime: nowIso,
+        version: getVersion_(),
+        hubSummary: buildHubSummary_(ss, now)
+      });
+    }
 
     if (action === 'ping') {
       return jsonOutput_({
@@ -2443,6 +2591,15 @@ function doPost(e) {
       const nextApiKey = payload.neisApiKey !== undefined
         ? normalizeText_(payload.neisApiKey)
         : cleanedWidgets.meal.neisApiKey;
+      const timetableEnabled = payload.timetableEnabled !== undefined
+        ? toBool_(payload.timetableEnabled)
+        : cleanedWidgets.timetable.enabled;
+      const nextTtimeApiUrl = payload.ttimeApiUrl !== undefined
+        ? (normalizeText_(payload.ttimeApiUrl) || DEFAULT_TTIME_API_URL_)
+        : (cleanedWidgets.timetable.apiUrl || DEFAULT_TTIME_API_URL_);
+      const widgetOrder = sanitizeWidgetOrder_(
+        payload.widgetOrder !== undefined ? payload.widgetOrder : cleanedWidgets.order
+      );
 
       cleanedWidgets.weather.enabled = widgetWeatherEnabled;
       cleanedWidgets.meal.enabled = widgetMealEnabled;
@@ -2450,6 +2607,9 @@ function doPost(e) {
       cleanedWidgets.meal.schoolCode = nextSchoolCode;
       cleanedWidgets.meal.schoolName = nextSchoolName;
       cleanedWidgets.meal.neisApiKey = nextApiKey;
+      cleanedWidgets.timetable.enabled = timetableEnabled;
+      cleanedWidgets.timetable.apiUrl = nextTtimeApiUrl;
+      cleanedWidgets.order = widgetOrder.split(',');
 
       if (JSON.stringify(cleanedWidgets).length > 48000) {
         return jsonOutput_({ ok: false, error: '위젯 설정 데이터가 Google 시트 저장 한도를 초과했습니다.' });
@@ -2463,7 +2623,10 @@ function doPost(e) {
         neisSchoolName: nextSchoolName,
         neisApiKey: nextApiKey,
         widgetWeatherEnabled: widgetWeatherEnabled,
-        widgetMealEnabled: widgetMealEnabled
+        widgetMealEnabled: widgetMealEnabled,
+        timetableEnabled: timetableEnabled,
+        ttimeApiUrl: nextTtimeApiUrl,
+        widgetOrder: widgetOrder
       };
 
       const extraKeys = Object.keys(payload);
@@ -2477,7 +2640,12 @@ function doPost(e) {
         ) {
           continue;
         }
-        if (k.indexOf('neis') === 0 || k.indexOf('widget') === 0) {
+        if (
+          k.indexOf('neis') === 0 ||
+          k.indexOf('widget') === 0 ||
+          k.indexOf('timetable') === 0 ||
+          k.indexOf('ttime') === 0
+        ) {
           patch[k] = payload[k];
         }
       }
@@ -2490,11 +2658,13 @@ function doPost(e) {
         actor,
         '위젯급식설정변경',
         '-',
-        '대기 화면 위젯 및 NEIS 급식 설정 변경',
+        '대기 화면 위젯·급식·시간표 설정 변경',
         'ALL',
         '전체표시: ' + (cleanedWidgets.enabled ? 'ON' : 'OFF') +
+          ' · 순서: ' + widgetOrder +
           ' · 날씨: ' + (widgetWeatherEnabled ? cleanedWidgets.weather.locationName : 'OFF') +
           ' · 급식: ' + (widgetMealEnabled ? (nextSchoolName || nextSchoolCode || '연동대기') : 'OFF') +
+          ' · 시간표: ' + (timetableEnabled ? nextTtimeApiUrl : 'OFF') +
           ' · NEIS연동: ' + (neisEnabled ? 'ON' : 'OFF') +
           (nextOfficeCode && nextSchoolCode ? ' (' + nextOfficeCode + '/' + nextSchoolCode + ')' : '')
       );

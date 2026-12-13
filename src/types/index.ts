@@ -147,10 +147,19 @@ export interface LogoSliderWidgetConfig {
   slides: SchoolLogoSlideItem[];
 }
 
+export type StandbyWidgetKey = 'weather' | 'meal' | 'timetable';
+
+export interface TimetableWidgetConfig {
+  enabled: boolean;
+  apiUrl: string;
+}
+
 export interface StandbyWidgetSettings {
   enabled: boolean;
+  order?: StandbyWidgetKey[];
   weather: WeatherWidgetConfig;
   meal: MealWidgetConfig;
+  timetable: TimetableWidgetConfig;
   logoSlider: LogoSliderWidgetConfig;
 }
 
@@ -171,6 +180,9 @@ export interface SystemSettings {
   neisApiKey?: string;
   widgetWeatherEnabled?: boolean;
   widgetMealEnabled?: boolean;
+  timetableEnabled?: boolean;
+  ttimeApiUrl?: string;
+  widgetOrder?: string;
 }
 
 export interface AuditLog {

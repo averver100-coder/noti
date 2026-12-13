@@ -6,6 +6,7 @@ import type {
   NoticeTemplate,
   NoticeType,
   PublicRoom,
+  StandbyWidgetKey,
   StandbyWidgetSettings,
   SystemSettings,
   UserRole,
@@ -95,8 +96,49 @@ export const KOREA_WEATHER_CITIES: ReadonlyArray<{
   { name: '제주시', latitude: 33.4996, longitude: 126.5312 },
 ];
 
+export const DEFAULT_TTIME_API_URL = 'https://ttime.srider.kr/api/public/timetable';
+
+export const DEFAULT_WIDGET_ORDER: StandbyWidgetKey[] = ['weather', 'meal', 'timetable'];
+export const DEFAULT_WIDGET_ORDER_STRING = 'weather,meal,timetable';
+
+export function parseWidgetOrder(
+  raw?: string | ReadonlyArray<string> | null,
+): StandbyWidgetKey[] {
+  const tokens = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(',')
+      : [];
+
+  const result: StandbyWidgetKey[] = [];
+  for (const token of tokens) {
+    const clean = String(token || '').trim().toLowerCase();
+    if (
+      (clean === 'weather' || clean === 'meal' || clean === 'timetable') &&
+      !result.includes(clean)
+    ) {
+      result.push(clean);
+    }
+  }
+
+  for (const fallback of DEFAULT_WIDGET_ORDER) {
+    if (!result.includes(fallback)) {
+      result.push(fallback);
+    }
+  }
+
+  return result;
+}
+
+export function serializeWidgetOrder(
+  raw?: string | ReadonlyArray<string> | null,
+): string {
+  return parseWidgetOrder(raw).join(',');
+}
+
 export const DEFAULT_STANDBY_WIDGETS: StandbyWidgetSettings = {
   enabled: true,
+  order: [...DEFAULT_WIDGET_ORDER],
   weather: {
     enabled: true,
     locationName: '서울특별시',
@@ -111,6 +153,10 @@ export const DEFAULT_STANDBY_WIDGETS: StandbyWidgetSettings = {
     neisApiKey: '',
     customLunchMenu: '',
     customDinnerMenu: '',
+  },
+  timetable: {
+    enabled: true,
+    apiUrl: DEFAULT_TTIME_API_URL,
   },
   logoSlider: {
     enabled: true,
@@ -144,6 +190,9 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   autoExpireSchedule: DEFAULT_AUTO_EXPIRE_SCHEDULE,
   lastAutoExpireDate: '',
   standbyWidgets: DEFAULT_STANDBY_WIDGETS,
+  timetableEnabled: true,
+  ttimeApiUrl: DEFAULT_TTIME_API_URL,
+  widgetOrder: DEFAULT_WIDGET_ORDER_STRING,
 };
 
 export const BUILT_IN_NOTICE_TEMPLATES: NoticeTemplate[] = [
@@ -546,8 +595,10 @@ export function sanitizeStandbyWidgetSettings(
   if (!raw || typeof raw !== 'object') {
     return {
       ...base,
+      order: [...DEFAULT_WIDGET_ORDER],
       weather: { ...base.weather },
       meal: { ...base.meal },
+      timetable: { ...base.timetable },
       logoSlider: {
         ...base.logoSlider,
         slides: base.logoSlider.slides.map((s) => ({ ...s })),
@@ -557,6 +608,7 @@ export function sanitizeStandbyWidgetSettings(
 
   const rawWeather = raw.weather || ({} as Partial<StandbyWidgetSettings['weather']>);
   const rawMeal = raw.meal || ({} as Partial<StandbyWidgetSettings['meal']>);
+  const rawTimetable = raw.timetable || ({} as Partial<StandbyWidgetSettings['timetable']>);
   const rawSlider = raw.logoSlider || ({} as Partial<StandbyWidgetSettings['logoSlider']>);
 
   const lat = Number(rawWeather.latitude);
@@ -576,8 +628,16 @@ export function sanitizeStandbyWidgetSettings(
         .filter((s) => s.imageUrl || s.title || s.subtitle)
     : base.logoSlider.slides.map((s) => ({ ...s }));
 
+  const cleanApiUrl =
+    typeof rawTimetable.apiUrl === 'string' && rawTimetable.apiUrl.trim()
+      ? rawTimetable.apiUrl.trim()
+      : DEFAULT_TTIME_API_URL;
+
+  const cleanOrder = parseWidgetOrder(raw.order);
+
   return {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : base.enabled,
+    order: cleanOrder,
     weather: {
       enabled:
         typeof rawWeather.enabled === 'boolean' ? rawWeather.enabled : base.weather.enabled,
@@ -599,6 +659,13 @@ export function sanitizeStandbyWidgetSettings(
         typeof rawMeal.customLunchMenu === 'string' ? rawMeal.customLunchMenu : '',
       customDinnerMenu:
         typeof rawMeal.customDinnerMenu === 'string' ? rawMeal.customDinnerMenu : '',
+    },
+    timetable: {
+      enabled:
+        typeof rawTimetable.enabled === 'boolean'
+          ? rawTimetable.enabled
+          : base.timetable.enabled,
+      apiUrl: cleanApiUrl,
     },
     logoSlider: {
       enabled:

@@ -9,24 +9,38 @@ import {
   Sun,
   Utensils,
 } from 'lucide-react';
-import type { StandbyWidgetSettings } from '../../types';
+import {
+  DEFAULT_CLASS_PERIODS,
+  DEFAULT_TTIME_API_URL,
+  parseWidgetOrder,
+} from '../../constants/config';
+import type { ClassPeriod, StandbyWidgetKey, StandbyWidgetSettings } from '../../types';
 import {
   type MealCourse,
+  type TimetablePeriodItem,
   type WeatherData,
   type WeatherIconKind,
   fetchMealsUnified,
+  fetchTtimeTimetable,
   fetchWeatherAndAirQuality,
+  getTodayKstWeekdayInfo,
   getTodayKstYmd,
   parseCustomMenuText,
 } from '../../services/widgetData';
+import { formatClassName } from '../../utils/room';
+import { parseHHMMToMinutes } from '../../utils/schedule';
 
 interface StandbyWidgetsSectionProps {
   settings: StandbyWidgetSettings;
   gasUrl?: string;
+  roomCode?: string;
+  roomName?: string;
+  classPeriods?: ClassPeriod[];
 }
 
 const WEATHER_REFRESH_MS = 15 * 60 * 1000;
 const MEAL_REFRESH_MS = 30 * 60 * 1000;
+const TIMETABLE_REFRESH_MS = 30 * 60 * 1000;
 
 function renderWeatherGlyph(kind: WeatherIconKind) {
   switch (kind) {
@@ -352,13 +366,259 @@ const MealWidgetCard: React.FC<{
   );
 };
 
+interface PeriodHighlightState {
+  period: number;
+  kind: 'current' | 'next';
+}
+
+function resolvePeriodHighlight(
+  todayPeriods: TimetablePeriodItem[],
+  classPeriods: ClassPeriod[] | undefined,
+  kstMinutes: number,
+): PeriodHighlightState | null {
+  if (todayPeriods.length === 0) return null;
+
+  const scheduleSource =
+    Array.isArray(classPeriods) && classPeriods.length > 0 ? classPeriods : DEFAULT_CLASS_PERIODS;
+
+  const timeByPeriod = new Map<number, { startMin: number; endMin: number }>();
+  scheduleSource.forEach((cp, idx) => {
+    const startMin = parseHHMMToMinutes(cp.start);
+    const endMin = parseHHMMToMinutes(cp.end);
+    if (startMin === null || endMin === null || startMin >= endMin) return;
+    const match = /(\d+)/.exec(cp.label);
+    const periodNum = match ? Number(match[1]) : idx + 1;
+    if (periodNum >= 1 && periodNum <= 7) {
+      timeByPeriod.set(periodNum, { startMin, endMin });
+    }
+  });
+
+  // 1) 현재 진행 중인 교시 탐색
+  for (const item of todayPeriods) {
+    const slot = timeByPeriod.get(item.period);
+    if (slot && kstMinutes >= slot.startMin && kstMinutes < slot.endMin) {
+      return { period: item.period, kind: 'current' };
+    }
+  }
+
+  // 2) 쉬는 시간·등교 직후에는 다가오는 다음 교시 탐색
+  let nextCandidate: { period: number; startMin: number } | null = null;
+  for (const item of todayPeriods) {
+    const slot = timeByPeriod.get(item.period);
+    if (!slot) continue;
+    if (slot.startMin > kstMinutes) {
+      if (!nextCandidate || slot.startMin < nextCandidate.startMin) {
+        nextCandidate = { period: item.period, startMin: slot.startMin };
+      }
+    }
+  }
+
+  if (nextCandidate) {
+    return { period: nextCandidate.period, kind: 'next' };
+  }
+
+  return null;
+}
+
+const TimetableWidgetCard: React.FC<{
+  config: StandbyWidgetSettings['timetable'];
+  roomCode?: string;
+  roomName?: string;
+  classPeriods?: ClassPeriod[];
+}> = ({ config, roomCode, roomName, classPeriods }) => {
+  const [todayYmd, setTodayYmd] = useState(() => getTodayKstYmd().ymd);
+  const [todayWeekday, setTodayWeekday] = useState(() => getTodayKstWeekdayInfo());
+  const [kstMinutes, setKstMinutes] = useState(() => getKstMinutesOfDay());
+  const [periods, setPeriods] = useState<TimetablePeriodItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  // 자정 경과 시 요일/날짜 갱신 및 매분 현재·다음 교시 하이라이트 갱신
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const nextYmd = getTodayKstYmd().ymd;
+      setTodayYmd((prev) => (prev === nextYmd ? prev : nextYmd));
+      setTodayWeekday((prev) => {
+        const next = getTodayKstWeekdayInfo();
+        return prev.key === next.key ? prev : next;
+      });
+      setKstMinutes(getKstMinutesOfDay());
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const cleanRoomCode = (roomCode || '').trim();
+  const effectiveApiUrl = (config.apiUrl || '').trim() || DEFAULT_TTIME_API_URL;
+  const formattedClassTitle = useMemo(() => {
+    const label = (roomName || '').trim() || formatClassName(cleanRoomCode);
+    return label || cleanRoomCode;
+  }, [cleanRoomCode, roomName]);
+
+  const loadTimetable = useCallback(async () => {
+    if (todayWeekday.isWeekend || !cleanRoomCode || !effectiveApiUrl) {
+      setPeriods([]);
+      setError('');
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    try {
+      const result = await fetchTtimeTimetable(effectiveApiUrl, cleanRoomCode);
+      setPeriods(result.periods.slice(0, 7));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '시간표를 불러오지 못했습니다.');
+    } finally {
+      setLoading(false);
+    }
+  }, [cleanRoomCode, effectiveApiUrl, todayWeekday.isWeekend, todayYmd]);
+
+  useEffect(() => {
+    void loadTimetable();
+    if (todayWeekday.isWeekend || !cleanRoomCode) return;
+    const timer = window.setInterval(() => {
+      void loadTimetable();
+    }, TIMETABLE_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, [cleanRoomCode, loadTimetable, todayWeekday.isWeekend]);
+
+  const highlight = useMemo(
+    () =>
+      todayWeekday.isWeekend
+        ? null
+        : resolvePeriodHighlight(periods, classPeriods, kstMinutes),
+    [classPeriods, kstMinutes, periods, todayWeekday.isWeekend],
+  );
+
+  const showEmptyRegularMessage =
+    todayWeekday.isWeekend || !cleanRoomCode || (!loading && !error && periods.length === 0);
+
+  return (
+    <article className="flex flex-col justify-between rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 sm:p-6 text-left select-none">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-400 min-w-0">
+          <span className="font-semibold text-amber-300 whitespace-nowrap">오늘의 시간표</span>
+          {formattedClassTitle && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="truncate text-slate-300">{formattedClassTitle}</span>
+            </>
+          )}
+        </div>
+        <span className="text-xs font-semibold text-amber-300/90 whitespace-nowrap shrink-0">
+          {todayWeekday.koFull}
+        </span>
+      </div>
+
+      <div className="my-3.5 flex-1 flex flex-col justify-center">
+        {showEmptyRegularMessage ? (
+          <div className="py-3">
+            <p className="text-xs sm:text-sm font-medium text-slate-300 break-keep">
+              오늘은 등록된 정규 수업 시간표가 없습니다.
+            </p>
+          </div>
+        ) : loading && periods.length === 0 ? (
+          <div className="space-y-2 py-1" aria-busy="true">
+            <div className="h-5 rounded bg-slate-800/80" />
+            <div className="h-5 rounded bg-slate-800/75" />
+            <div className="h-5 rounded bg-slate-800/65" />
+            <div className="h-5 rounded bg-slate-800/60" />
+          </div>
+        ) : error && periods.length === 0 ? (
+          <div className="py-2">
+            <p className="text-xs text-slate-400 break-keep">{error}</p>
+          </div>
+        ) : (
+          <ul className="space-y-1">
+            {periods.map((item) => {
+              const isHighlighted = highlight?.period === item.period;
+              const isCurrent = isHighlighted && highlight.kind === 'current';
+              return (
+                <li
+                  key={item.period}
+                  className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 transition-colors ${
+                    isHighlighted
+                      ? 'border border-amber-400/75 bg-amber-400/12'
+                      : 'border border-transparent'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0 flex-1 text-xs sm:text-sm">
+                    <span
+                      className={`font-mono-tabular font-bold whitespace-nowrap shrink-0 ${
+                        isHighlighted ? 'text-amber-300' : 'text-slate-400'
+                      }`}
+                    >
+                      {item.period}교시
+                    </span>
+                    <span className="text-slate-700 shrink-0" aria-hidden="true">
+                      |
+                    </span>
+                    <span
+                      className={`truncate font-semibold ${
+                        isHighlighted ? 'text-white' : 'text-slate-100'
+                      }`}
+                    >
+                      {item.subject}
+                    </span>
+                    {item.teacher && (
+                      <>
+                        <span className="text-slate-700 shrink-0" aria-hidden="true">
+                          |
+                        </span>
+                        <span
+                          className={`truncate text-xs whitespace-nowrap ${
+                            isHighlighted ? 'text-amber-100/90 font-medium' : 'text-slate-400'
+                          }`}
+                        >
+                          {item.teacher}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {isHighlighted && (
+                    <span className="shrink-0 rounded-md border border-amber-400/80 bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 whitespace-nowrap">
+                      {isCurrent ? '진행 중' : '다음 교시'}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      {!showEmptyRegularMessage && periods.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs text-slate-400 font-mono-tabular">
+          <span>
+            {todayWeekday.koFull} · 총 {periods.length}교시
+          </span>
+          {highlight && (
+            <span className="text-amber-300/90 font-semibold">
+              {highlight.period}교시 {highlight.kind === 'current' ? '수업 중' : '예정'}
+            </span>
+          )}
+        </div>
+      )}
+    </article>
+  );
+};
+
 export const StandbyWidgetsSection: React.FC<StandbyWidgetsSectionProps> = ({
   settings,
   gasUrl,
+  roomCode,
+  roomName,
+  classPeriods,
 }) => {
-  const showWeather = Boolean(settings.weather.enabled);
-  const showMeal = Boolean(settings.meal.enabled);
-  const activeCount = (showWeather ? 1 : 0) + (showMeal ? 1 : 0);
+  const orderedKeys = parseWidgetOrder(settings.order);
+  const activeOrderedKeys = orderedKeys.filter((key) => {
+    if (key === 'weather') return Boolean(settings.weather.enabled);
+    if (key === 'meal') return Boolean(settings.meal.enabled);
+    if (key === 'timetable') return Boolean(settings.timetable?.enabled);
+    return false;
+  });
+  const activeCount = activeOrderedKeys.length;
 
   if (!settings.enabled || activeCount === 0) {
     return null;
@@ -367,14 +627,34 @@ export const StandbyWidgetsSection: React.FC<StandbyWidgetsSectionProps> = ({
   const gridClass =
     activeCount === 1
       ? 'grid-cols-1 max-w-2xl mx-auto'
-      : 'grid-cols-1 md:grid-cols-2 max-w-5xl mx-auto';
+      : activeCount === 2
+        ? 'grid-cols-1 md:grid-cols-2 max-w-5xl mx-auto'
+        : 'grid-cols-1 md:grid-cols-3 max-w-7xl mx-auto';
+
+  const renderCard = (key: StandbyWidgetKey) => {
+    if (key === 'weather') {
+      return <WeatherWidgetCard key="weather" config={settings.weather} />;
+    }
+    if (key === 'meal') {
+      return <MealWidgetCard key="meal" config={settings.meal} gasUrl={gasUrl} />;
+    }
+    return (
+      <TimetableWidgetCard
+        key="timetable"
+        config={settings.timetable}
+        roomCode={roomCode}
+        roomName={roomName}
+        classPeriods={classPeriods}
+      />
+    );
+  };
 
   return (
     <section aria-label="교실 대기 위젯" className="mt-8 w-full">
       <div className={`grid ${gridClass} gap-5 sm:gap-6 items-stretch`}>
-        {showWeather && <WeatherWidgetCard config={settings.weather} />}
-        {showMeal && <MealWidgetCard config={settings.meal} gasUrl={gasUrl} />}
+        {activeOrderedKeys.map((key) => renderCard(key))}
       </div>
     </section>
   );
 };
+

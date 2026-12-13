@@ -570,3 +570,472 @@ export async function compressLogoFileToDataUrl(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 }
+
+export type KstWeekdayKey = 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat';
+
+export interface KstWeekdayInfo {
+  key: KstWeekdayKey;
+  koShort: string;
+  koFull: string;
+  isoIndex: number; // 0=Sun, 1=Mon ... 6=Sat
+  isWeekend: boolean;
+}
+
+const WEEKDAY_TABLE: Record<string, KstWeekdayInfo> = {
+  일: { key: 'sun', koShort: '일', koFull: '일요일', isoIndex: 0, isWeekend: true },
+  월: { key: 'mon', koShort: '월', koFull: '월요일', isoIndex: 1, isWeekend: false },
+  화: { key: 'tue', koShort: '화', koFull: '화요일', isoIndex: 2, isWeekend: false },
+  수: { key: 'wed', koShort: '수', koFull: '수요일', isoIndex: 3, isWeekend: false },
+  목: { key: 'thu', koShort: '목', koFull: '목요일', isoIndex: 4, isWeekend: false },
+  금: { key: 'fri', koShort: '금', koFull: '금요일', isoIndex: 5, isWeekend: false },
+  토: { key: 'sat', koShort: '토', koFull: '토요일', isoIndex: 6, isWeekend: true },
+};
+
+export function getTodayKstWeekdayInfo(date: Date = new Date()): KstWeekdayInfo {
+  try {
+    const weekday = new Intl.DateTimeFormat('ko-KR', {
+      timeZone: 'Asia/Seoul',
+      weekday: 'short',
+    }).format(date);
+    const cleaned = weekday.replace(/[^일월화수목금토]/g, '');
+    if (WEEKDAY_TABLE[cleaned]) {
+      return WEEKDAY_TABLE[cleaned];
+    }
+  } catch {
+    // 폴백
+  }
+  const idx = date.getDay();
+  const keys = ['일', '월', '화', '수', '목', '금', '토'];
+  return WEEKDAY_TABLE[keys[idx]] || WEEKDAY_TABLE['월'];
+}
+
+export interface TimetablePeriodItem {
+  period: number;
+  subject: string;
+  teacher: string;
+  room?: string;
+}
+
+export interface TtimeTimetableResult {
+  classId: string;
+  className?: string;
+  dayLabel: string;
+  isWeekend: boolean;
+  periods: TimetablePeriodItem[];
+  hasWeeklyData: boolean;
+  previewDayLabel?: string;
+  previewPeriods?: TimetablePeriodItem[];
+  requestUrl: string;
+}
+
+function normalizeDayToken(raw: unknown): KstWeekdayKey | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const mapNum: Record<number, KstWeekdayKey> = {
+      0: 'sun',
+      1: 'mon',
+      2: 'tue',
+      3: 'wed',
+      4: 'thu',
+      5: 'fri',
+      6: 'sat',
+    };
+    return mapNum[raw] || null;
+  }
+  const s = String(raw).trim().toLowerCase();
+  if (!s) return null;
+  if (s === '월' || s === '월요일' || s === 'mon' || s === 'monday') return 'mon';
+  if (s === '화' || s === '화요일' || s === 'tue' || s === 'tues' || s === 'tuesday') return 'tue';
+  if (s === '수' || s === '수요일' || s === 'wed' || s === 'wednesday') return 'wed';
+  if (s === '목' || s === '목요일' || s === 'thu' || s === 'thur' || s === 'thurs' || s === 'thursday')
+    return 'thu';
+  if (s === '금' || s === '금요일' || s === 'fri' || s === 'friday') return 'fri';
+  if (s === '토' || s === '토요일' || s === 'sat' || s === 'saturday') return 'sat';
+  if (s === '일' || s === '일요일' || s === 'sun' || s === 'sunday') return 'sun';
+  return null;
+}
+
+function parsePeriodNumber(raw: unknown, fallbackIndex?: number): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.round(raw);
+  }
+  if (typeof raw === 'string') {
+    const m = raw.match(/\d+/);
+    if (m) return Number(m[0]);
+  }
+  if (typeof fallbackIndex === 'number') {
+    return fallbackIndex + 1;
+  }
+  return null;
+}
+
+function parseSinglePeriodEntry(entry: unknown, index?: number): TimetablePeriodItem | null {
+  if (entry === null || entry === undefined) return null;
+
+  if (typeof entry === 'string') {
+    const clean = entry.trim();
+    if (!clean || clean === '-' || clean === '공강') return null;
+    const period = typeof index === 'number' ? index + 1 : null;
+    if (!period || period < 1 || period > 7) return null;
+    const parenMatch = clean.match(/^(.+?)\s*\(([^)]+)\)$/);
+    if (parenMatch) {
+      return {
+        period,
+        subject: parenMatch[1].trim(),
+        teacher: parenMatch[2].trim(),
+      };
+    }
+    return { period, subject: clean, teacher: '' };
+  }
+
+  if (typeof entry !== 'object') return null;
+  const obj = entry as Record<string, unknown>;
+  const rawPeriod =
+    obj.period ??
+    obj.periodNumber ??
+    obj.periodNo ??
+    obj.hour ??
+    obj.slot ??
+    obj['교시'] ??
+    obj.classTime;
+  const period = parsePeriodNumber(rawPeriod, index);
+  if (!period || period < 1 || period > 7) return null;
+
+  const rawSubject =
+    obj.subject ??
+    obj.subjectName ??
+    obj.course ??
+    obj.courseName ??
+    obj.name ??
+    obj.title ??
+    obj['과목명'] ??
+    obj['과목'] ??
+    '';
+  const subject = String(rawSubject || '').trim();
+  if (!subject || subject === '-' || subject === '없음') return null;
+
+  const rawTeacher =
+    obj.teacher ??
+    obj.teacherName ??
+    obj.instructor ??
+    obj.staff ??
+    obj['담당교사'] ??
+    obj['교사'] ??
+    obj['선생님'] ??
+    '';
+  const teacher = String(rawTeacher || '').trim();
+
+  const rawRoom = obj.room ?? obj.roomName ?? obj.classroom ?? obj.location ?? obj['교실'] ?? '';
+  const room = String(rawRoom || '').trim() || undefined;
+
+  return { period, subject, teacher, room };
+}
+
+function normalizePeriodList(rawList: unknown): TimetablePeriodItem[] {
+  const byPeriod = new Map<number, TimetablePeriodItem>();
+
+  if (Array.isArray(rawList)) {
+    rawList.forEach((item, idx) => {
+      const parsed = parseSinglePeriodEntry(item, idx);
+      if (parsed && !byPeriod.has(parsed.period)) {
+        byPeriod.set(parsed.period, parsed);
+      }
+    });
+  } else if (rawList && typeof rawList === 'object') {
+    const rec = rawList as Record<string, unknown>;
+    Object.entries(rec).forEach(([k, v]) => {
+      const pNum = parsePeriodNumber(k);
+      if (!pNum || pNum < 1 || pNum > 7) return;
+      if (v && typeof v === 'object') {
+        const parsed = parseSinglePeriodEntry({ period: pNum, ...(v as Record<string, unknown>) });
+        if (parsed) byPeriod.set(parsed.period, parsed);
+      } else if (typeof v === 'string') {
+        const parsed = parseSinglePeriodEntry(v, pNum - 1);
+        if (parsed) byPeriod.set(parsed.period, parsed);
+      }
+    });
+  }
+
+  return Array.from(byPeriod.values()).sort((a, b) => a.period - b.period);
+}
+
+function extractDayKeyedMap(obj: Record<string, unknown>): Map<KstWeekdayKey, TimetablePeriodItem[]> | null {
+  const result = new Map<KstWeekdayKey, TimetablePeriodItem[]>();
+  let matchedKeys = 0;
+
+  for (const [k, v] of Object.entries(obj)) {
+    const dayKey = normalizeDayToken(k);
+    if (!dayKey) continue;
+    matchedKeys += 1;
+    result.set(dayKey, normalizePeriodList(v));
+  }
+
+  return matchedKeys > 0 ? result : null;
+}
+
+function extractFromFlatArrayWithDays(
+  arr: unknown[],
+): Map<KstWeekdayKey, TimetablePeriodItem[]> | null {
+  let hasDayField = false;
+  const grouped = new Map<KstWeekdayKey, unknown[]>();
+
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawDay =
+      rec.day ?? rec.weekday ?? rec.dayOfWeek ?? rec.dayKey ?? rec['요일'] ?? rec.dow;
+    const dayKey = normalizeDayToken(rawDay);
+    if (dayKey) {
+      hasDayField = true;
+      const list = grouped.get(dayKey) || [];
+      list.push(rec);
+      grouped.set(dayKey, list);
+    }
+  }
+
+  if (!hasDayField) return null;
+
+  const result = new Map<KstWeekdayKey, TimetablePeriodItem[]>();
+  grouped.forEach((items, dayKey) => {
+    result.set(dayKey, normalizePeriodList(items));
+  });
+  return result;
+}
+
+export function buildTtimeRequestUrl(baseUrl: string, classId: string): string {
+  const cleanBase = baseUrl.trim();
+  if (!cleanBase) {
+    throw new Error('쌤타임 시간표 API URL이 설정되지 않았습니다.');
+  }
+  const url = new URL(cleanBase);
+  url.searchParams.set('classId', classId.trim());
+  return url.toString();
+}
+
+export function parseTtimePayload(
+  json: unknown,
+  classId: string,
+  requestUrl: string,
+  now: Date = new Date(),
+): TtimeTimetableResult {
+  const todayInfo = getTodayKstWeekdayInfo(now);
+
+  if (json && typeof json === 'object' && !Array.isArray(json)) {
+    const rootObj = json as Record<string, unknown>;
+    if (rootObj.ok === false || rootObj.success === false) {
+      const msg =
+        (typeof rootObj.error === 'string' && rootObj.error) ||
+        (typeof rootObj.message === 'string' && rootObj.message) ||
+        '쌤타임 API에서 오류 응답을 반환했습니다.';
+      throw new Error(msg);
+    }
+  }
+
+  const root =
+    json && typeof json === 'object' && !Array.isArray(json)
+      ? (json as Record<string, unknown>)
+      : null;
+
+  const className =
+    root && typeof root.className === 'string' && root.className.trim()
+      ? root.className.trim()
+      : undefined;
+
+  // 응답 내부에서 후보 데이터 컨테이너 탐색
+  const candidates: unknown[] = [];
+  if (Array.isArray(json)) {
+    candidates.push(json);
+  } else if (root) {
+    const priorityKeys = [
+      'today',
+      'todayTimetable',
+      'todayPeriods',
+      'periods',
+      'timetable',
+      'schedule',
+      'days',
+      'week',
+      'weekly',
+      'items',
+      'slots',
+      'lessons',
+      'classes',
+      'data',
+      'result',
+    ];
+    for (const key of priorityKeys) {
+      if (root[key] !== undefined && root[key] !== null) {
+        candidates.push(root[key]);
+      }
+    }
+    candidates.push(root);
+  }
+
+  // 1) 요일별 맵({ 월: [...], mon: [...] }) 우선 탐색
+  for (const cand of candidates) {
+    if (cand && typeof cand === 'object' && !Array.isArray(cand)) {
+      const rec = cand as Record<string, unknown>;
+      const dayMap = extractDayKeyedMap(rec);
+      if (dayMap) {
+        const todayPeriods = todayInfo.isWeekend ? [] : dayMap.get(todayInfo.key) || [];
+        let previewDayLabel: string | undefined;
+        let previewPeriods: TimetablePeriodItem[] | undefined;
+        const order: Array<{ key: KstWeekdayKey; label: string }> = [
+          { key: 'mon', label: '월요일' },
+          { key: 'tue', label: '화요일' },
+          { key: 'wed', label: '수요일' },
+          { key: 'thu', label: '목요일' },
+          { key: 'fri', label: '금요일' },
+        ];
+        for (const item of order) {
+          const list = dayMap.get(item.key);
+          if (list && list.length > 0) {
+            previewDayLabel = item.label;
+            previewPeriods = list;
+            break;
+          }
+        }
+        return {
+          classId,
+          className,
+          dayLabel: todayInfo.koFull,
+          isWeekend: todayInfo.isWeekend,
+          periods: todayPeriods,
+          hasWeeklyData: Boolean(previewPeriods && previewPeriods.length > 0),
+          previewDayLabel,
+          previewPeriods,
+          requestUrl,
+        };
+      }
+
+      // data 내부에 한 단계 더 중첩된 경우 (예: { data: { periods: [...] } } 또는 { data: { timetable: { mon: [...] } } })
+      const nestedKeys = ['today', 'periods', 'timetable', 'schedule', 'days', 'items', 'slots'];
+      for (const nk of nestedKeys) {
+        if (rec[nk] !== undefined && rec[nk] !== null) {
+          candidates.push(rec[nk]);
+        }
+      }
+    }
+  }
+
+  // 2) 배열 형태 탐색 (요일 필드가 있는 주간 배열 또는 오늘 시간표 배열)
+  for (const cand of candidates) {
+    if (!Array.isArray(cand)) continue;
+    const groupedByDay = extractFromFlatArrayWithDays(cand);
+    if (groupedByDay) {
+      const todayPeriods = todayInfo.isWeekend ? [] : groupedByDay.get(todayInfo.key) || [];
+      let previewDayLabel: string | undefined;
+      let previewPeriods: TimetablePeriodItem[] | undefined;
+      const order: Array<{ key: KstWeekdayKey; label: string }> = [
+        { key: 'mon', label: '월요일' },
+        { key: 'tue', label: '화요일' },
+        { key: 'wed', label: '수요일' },
+        { key: 'thu', label: '목요일' },
+        { key: 'fri', label: '금요일' },
+      ];
+      for (const item of order) {
+        const list = groupedByDay.get(item.key);
+        if (list && list.length > 0) {
+          previewDayLabel = item.label;
+          previewPeriods = list;
+          break;
+        }
+      }
+      return {
+        classId,
+        className,
+        dayLabel: todayInfo.koFull,
+        isWeekend: todayInfo.isWeekend,
+        periods: todayPeriods,
+        hasWeeklyData: Boolean(previewPeriods && previewPeriods.length > 0),
+        previewDayLabel,
+        previewPeriods,
+        requestUrl,
+      };
+    }
+
+    const parsedToday = normalizePeriodList(cand);
+    if (parsedToday.length > 0) {
+      return {
+        classId,
+        className,
+        dayLabel: todayInfo.koFull,
+        isWeekend: todayInfo.isWeekend,
+        periods: todayInfo.isWeekend ? [] : parsedToday,
+        hasWeeklyData: true,
+        previewDayLabel: todayInfo.isWeekend ? '정규 시간표' : todayInfo.koFull,
+        previewPeriods: parsedToday,
+        requestUrl,
+      };
+    }
+  }
+
+  // 3) { "1": { subject, teacher }, ... } 형태 탐색
+  for (const cand of candidates) {
+    if (cand && typeof cand === 'object' && !Array.isArray(cand)) {
+      const parsedMap = normalizePeriodList(cand);
+      if (parsedMap.length > 0) {
+        return {
+          classId,
+          className,
+          dayLabel: todayInfo.koFull,
+          isWeekend: todayInfo.isWeekend,
+          periods: todayInfo.isWeekend ? [] : parsedMap,
+          hasWeeklyData: true,
+          previewDayLabel: todayInfo.isWeekend ? '정규 시간표' : todayInfo.koFull,
+          previewPeriods: parsedMap,
+          requestUrl,
+        };
+      }
+    }
+  }
+
+  return {
+    classId,
+    className,
+    dayLabel: todayInfo.koFull,
+    isWeekend: todayInfo.isWeekend,
+    periods: [],
+    hasWeeklyData: false,
+    requestUrl,
+  };
+}
+
+export async function fetchTtimeTimetable(
+  apiUrl: string,
+  classId: string,
+  now: Date = new Date(),
+): Promise<TtimeTimetableResult> {
+  const requestUrl = buildTtimeRequestUrl(apiUrl, classId);
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 10000);
+
+  try {
+    const res = await fetch(requestUrl, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      throw new Error(`쌤타임 API 응답 오류 (HTTP ${res.status})`);
+    }
+
+    const text = await res.text();
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new Error('쌤타임 API 응답을 JSON으로 해석할 수 없습니다. URL 주소를 확인해 주세요.');
+    }
+
+    return parseTtimePayload(json, classId.trim(), requestUrl, now);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('쌤타임 API 응답 시간이 초과되었습니다 (10초).');
+    }
+    throw err instanceof Error ? err : new Error('쌤타임 시간표를 불러오지 못했습니다.');
+  } finally {
+    window.clearTimeout(timer);
+  }
+}

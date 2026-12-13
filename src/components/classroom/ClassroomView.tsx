@@ -13,10 +13,12 @@ import {
 import {
   DEFAULT_STANDBY_WIDGETS,
   DEFAULT_SYSTEM_SETTINGS,
+  DEFAULT_TTIME_API_URL,
   POLL_INTERVAL_MS,
   STORAGE_KEYS,
   getFixedRoom,
   getStoredGasUrl,
+  parseWidgetOrder,
   sanitizeStandbyWidgetSettings,
   saveFixedRoom,
 } from '../../constants/config';
@@ -544,6 +546,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
     );
     return {
       ...base,
+      order: parseWidgetOrder(systemSettings.widgetOrder ?? base.order),
       weather: {
         ...base.weather,
         enabled:
@@ -563,6 +566,17 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
           base.meal.officeCode || (systemSettings.neisOfficeCode || '').trim().toUpperCase(),
         schoolCode: base.meal.schoolCode || (systemSettings.neisSchoolCode || '').trim(),
         neisApiKey: base.meal.neisApiKey || (systemSettings.neisApiKey || '').trim(),
+      },
+      timetable: {
+        ...base.timetable,
+        enabled:
+          systemSettings.timetableEnabled !== undefined
+            ? Boolean(systemSettings.timetableEnabled)
+            : base.timetable.enabled,
+        apiUrl:
+          (systemSettings.ttimeApiUrl || '').trim() ||
+          base.timetable.apiUrl ||
+          DEFAULT_TTIME_API_URL,
       },
     };
   }, [systemSettings]);
@@ -673,7 +687,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
                   {roomDisplayTitle}
                 </span>
               </div>
-              <span className="font-mono-tabular text-sm font-bold text-sky-300 shrink-0">
+              <span className="font-clock-digital text-sm font-bold text-sky-300 shrink-0">
                 {formatClockHMS(now)}
               </span>
             </div>
@@ -725,20 +739,46 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
             </div>
           )}
 
-          {/* 중앙 초대형 시계 & 날짜 + 2열 위젯 영역 */}
+          {/* 중앙 초대형 시계 & 날짜 + 위젯 영역 */}
           <section className="my-auto flex flex-col items-center justify-center text-center py-4 sm:py-6">
-            <div
-              className="font-mono-tabular font-bold tracking-tight text-white select-none leading-none"
-              style={{ fontSize: 'clamp(3.25rem, 8.5vw, 7rem)' }}
-            >
-              {formatClockHMS(now)}
-            </div>
+            {(() => {
+              const [hh, mm, ss] = formatClockHMS(now).split(':');
+              return (
+                <div
+                  aria-label={`현재 시각 ${hh}시 ${mm}분 ${ss}초`}
+                  className="font-clock-digital inline-flex items-center justify-center text-[clamp(3.25rem,8.5vw,7rem)] font-bold text-white select-none leading-none"
+                >
+                  <span>{hh}</span>
+                  <span
+                    aria-hidden="true"
+                    className="mx-[0.06em] -translate-y-[0.07em] text-slate-300/85 font-semibold"
+                  >
+                    :
+                  </span>
+                  <span>{mm}</span>
+                  <span
+                    aria-hidden="true"
+                    className="mx-[0.06em] -translate-y-[0.07em] text-slate-300/85 font-semibold"
+                  >
+                    :
+                  </span>
+                  <span>{ss}</span>
+                </div>
+              );
+            })()}
 
             <p className="mt-3 font-display text-lg sm:text-2xl font-semibold text-slate-300 [text-wrap:balance]">
               {formatKoreanDateFull(now)}
             </p>
 
-            <StandbyWidgetsSection settings={effectiveStandbyWidgets} gasUrl={gasUrl} />
+            {/* 중앙 초대형 시계 & 날짜 + 위젯 영역 */}
+            <StandbyWidgetsSection
+              settings={effectiveStandbyWidgets}
+              gasUrl={gasUrl}
+              roomCode={roomCode}
+              roomName={formattedRoomLabel}
+              classPeriods={systemSettings.classPeriods}
+            />
 
             {/* 하단 상태 표시 (읽기 전용 텍스트 · 확인 완료 공지 다시 보기) */}
             {(validAckedNotices.length > 0 || lastSyncAt) && (
