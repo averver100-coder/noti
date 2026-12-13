@@ -1002,6 +1002,54 @@ function clearPinFailures_(scopeKey) {
   PropertiesService.getScriptProperties().deleteProperty(propKey);
 }
 
+function sanitizeNeisDishName_(rawItem) {
+  return String(rawItem || '')
+    .replace(/<[^>]+>/g, '')
+    // 나이스 알레르기 번호 괄호 표기 제거 (예: (1.2.5.6.), (2)) — (콩나물), (대패) 등 식재료 괄호는 유지
+    .replace(/\s*\(\s*\d+(?:\s*[.,]\s*\d+)*\.?\s*\)/g, '')
+    // 괄호 없이 끝부분에 붙은 알레르기 번호 표기 제거 (예: "김치찌개 5.6.9.", "우유 2.")
+    .replace(/\s+\d+(?:\.\d+)*\.\s*$/g, '')
+    .replace(/\s+\d+(?:\.\d+)+\s*$/g, '')
+    // 메뉴명 앞·중간에 붙는 불필요 특수문자($, @, *, #) 제거
+    .replace(/^[\s$@*#]+/, '')
+    .replace(/[$@*#]+/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function sanitizeNeisDishList_(rawDishHtml) {
+  if (!rawDishHtml) return [];
+  const parts = String(rawDishHtml).split(/<br\s*\/?>|\n/gi);
+  const cleaned = [];
+  for (let i = 0; i < parts.length; i++) {
+    const item = sanitizeNeisDishName_(parts[i]);
+    if (item) {
+      cleaned.push(item);
+    }
+  }
+  return cleaned;
+}
+
+function sanitizeNeisMealPayload_(neisJson) {
+  if (!neisJson || typeof neisJson !== 'object' || !Array.isArray(neisJson.mealServiceDietInfo)) {
+    return neisJson;
+  }
+  for (let i = 0; i < neisJson.mealServiceDietInfo.length; i++) {
+    const block = neisJson.mealServiceDietInfo[i];
+    if (!block || !Array.isArray(block.row)) continue;
+    for (let j = 0; j < block.row.length; j++) {
+      const row = block.row[j];
+      if (!row || typeof row !== 'object') continue;
+      if (row.DDISH_NM !== undefined && row.DDISH_NM !== null) {
+        const cleanedDishes = sanitizeNeisDishList_(row.DDISH_NM);
+        row.DDISH_NM = cleanedDishes.join('<br/>');
+        row.CLEAN_DISHES = cleanedDishes;
+      }
+    }
+  }
+  return neisJson;
+}
+
 function buildPinLockedResponse_(lockState) {
   return jsonOutput_({
     ok: false,
@@ -1643,7 +1691,7 @@ function doGet(e) {
         targetUrl += '&KEY=' + encodeURIComponent(apiKey);
       }
       const resp = UrlFetchApp.fetch(targetUrl, { muteHttpExceptions: true });
-      const neisJson = JSON.parse(resp.getContentText() || '{}');
+      const neisJson = sanitizeNeisMealPayload_(JSON.parse(resp.getContentText() || '{}'));
       return jsonOutput_({ ok: true, neisPayload: neisJson });
     }
 

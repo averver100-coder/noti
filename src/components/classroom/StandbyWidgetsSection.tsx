@@ -27,6 +27,7 @@ import {
   getTodayKstWeekdayInfo,
   getTodayKstYmd,
   parseCustomMenuText,
+  sanitizeMealDishName,
 } from '../../services/widgetData';
 import { formatClassName } from '../../utils/room';
 import { parseHHMMToMinutes } from '../../utils/schedule';
@@ -271,6 +272,14 @@ const MealWidgetCard: React.FC<{
     return combinedCourses.find((c) => c.mealType === '중식') || combinedCourses[0];
   }, [combinedCourses, kstMinutes]);
 
+  const displayDishes = useMemo(() => {
+    if (!activeCourse) return [];
+    return activeCourse.dishes
+      .map((item) => sanitizeMealDishName(item))
+      .filter(Boolean)
+      .slice(0, 10);
+  }, [activeCourse]);
+
   const isConfigured =
     hasSchoolCode ||
     Boolean(config.customLunchMenu?.trim()) ||
@@ -288,7 +297,7 @@ const MealWidgetCard: React.FC<{
             </>
           )}
         </div>
-        {activeCourse && (
+        {activeCourse && displayDishes.length > 0 && (
           <span className="text-xs font-semibold text-emerald-300/90 whitespace-nowrap shrink-0">
             {activeCourse.mealType}
           </span>
@@ -317,9 +326,9 @@ const MealWidgetCard: React.FC<{
           <div className="py-2">
             <p className="text-xs text-slate-400">{error}</p>
           </div>
-        ) : activeCourse ? (
+        ) : activeCourse && displayDishes.length > 0 ? (
           <ul className="grid grid-cols-2 gap-x-5 gap-y-1.5 text-xs sm:text-sm font-medium text-slate-100">
-            {activeCourse.dishes.slice(0, 10).map((dish, idx) => (
+            {displayDishes.map((dish, idx) => (
               <li key={`${dish}-${idx}`} className="truncate">
                 {dish}
               </li>

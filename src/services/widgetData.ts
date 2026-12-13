@@ -248,18 +248,26 @@ export function getTodayKstYmd(date: Date = new Date()): {
   };
 }
 
+export function sanitizeMealDishName(rawItem: string): string {
+  return String(rawItem || '')
+    .replace(/<[^>]+>/g, '')
+    // 나이스 알레르기 번호 괄호 표기 제거 (예: (1.2.5.6.), (2)) — (콩나물), (대패) 등 식재료 괄호는 유지
+    .replace(/\s*\(\s*\d+(?:\s*[.,]\s*\d+)*\.?\s*\)/g, '')
+    // 괄호 없이 끝부분에 붙은 알레르기 번호 표기 제거 (예: "김치찌개 5.6.9.", "우유 2.")
+    .replace(/\s+\d+(?:\.\d+)*\.\s*$/g, '')
+    .replace(/\s+\d+(?:\.\d+)+\s*$/g, '')
+    // 메뉴명 앞이나 중간에 포함된 불필요 특수문자($, @, *, #) 제거
+    .replace(/^[\s$@*#]+/, '')
+    .replace(/[$@*#]+/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export function parseNeisDishText(rawDishHtml: string): string[] {
   if (!rawDishHtml) return [];
   return rawDishHtml
     .split(/<br\s*\/?>|\n/gi)
-    .map((line) =>
-      line
-        .replace(/<[^>]+>/g, '')
-        // 나이스 알레르기 번호 표기 정리 (예: "김치찌개(5.6.9.10.)" 또는 "김치찌개 5.6.9.")
-        .replace(/\s*\(?\d+(?:\.\d+)*\.?\)?\s*$/g, '')
-        .replace(/[*@#]/g, '')
-        .trim(),
-    )
+    .map((line) => sanitizeMealDishName(line))
     .filter(Boolean);
 }
 
@@ -267,7 +275,7 @@ export function parseCustomMenuText(rawText?: string): string[] {
   if (!rawText || !rawText.trim()) return [];
   return rawText
     .split(/\r?\n|,/)
-    .map((item) => item.trim())
+    .map((item) => sanitizeMealDishName(item))
     .filter(Boolean);
 }
 
