@@ -780,25 +780,17 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
               classPeriods={systemSettings.classPeriods}
             />
 
-            {/* 하단 상태 표시 (읽기 전용 텍스트 · 확인 완료 공지 다시 보기) */}
-            {(validAckedNotices.length > 0 || lastSyncAt) && (
+            {/* 확인 완료 공지 다시 보기 */}
+            {validAckedNotices.length > 0 && (
               <div className="mt-7 flex flex-col items-center justify-center gap-3 select-none">
-                {validAckedNotices.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setIsAckedListOpen(true)}
-                    className="inline-flex items-center gap-2 rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 py-2 text-xs sm:text-sm font-bold text-amber-200 hover:bg-amber-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <ClipboardList className="h-4 w-4 text-amber-300" />
-                    확인 완료 공지 다시 보기 ({validAckedNotices.length}건)
-                  </button>
-                )}
-
-                {lastSyncAt && (
-                  <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-xs text-slate-500 font-mono-tabular">
-                    <span>{isSyncing ? '동기화 중...' : `최근 확인 ${lastSyncAt}`}</span>
-                  </div>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setIsAckedListOpen(true)}
+                  className="inline-flex items-center gap-2 rounded-xl border border-amber-400/45 bg-amber-500/15 px-4 py-2 text-xs sm:text-sm font-bold text-amber-200 hover:bg-amber-500/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ClipboardList className="h-4 w-4 text-amber-300" />
+                  확인 완료 공지 다시 보기 ({validAckedNotices.length}건)
+                </button>
               </div>
             )}
           </section>
@@ -806,8 +798,8 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
         {/* 하단 오늘의 일반 안내 티커 */}
         <section aria-label="오늘의 안내 요약" className="mt-6">
           {tickerNotices.length > 0 ? (
-            <div className="flex items-center overflow-hidden rounded-xl border border-slate-800 bg-slate-900/80 px-4 py-3">
-              <div className="mr-4 flex items-center gap-2 border-r border-slate-700 pr-4 text-xs font-bold text-emerald-400 whitespace-nowrap shrink-0">
+            <div className="flex items-center gap-4 overflow-hidden rounded-xl border border-slate-800 bg-slate-900/80 px-4 py-3">
+              <div className="flex items-center gap-2 border-r border-slate-700 pr-4 text-xs font-bold text-emerald-400 whitespace-nowrap shrink-0">
                 <Bell className="h-4 w-4" />
                 오늘의 안내 ({tickerNotices.length})
               </div>
@@ -825,10 +817,21 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
                   ))}
                 </div>
               </div>
+              {lastSyncAt && (
+                <span className="text-xs text-slate-500/60 font-mono-tabular whitespace-nowrap shrink-0 select-none">
+                  {isSyncing ? '동기화 중...' : `최근 확인 ${lastSyncAt}`}
+                </span>
+              )}
             </div>
           ) : (
-            <div className="rounded-xl border border-slate-800/60 bg-slate-900/40 px-4 py-3 text-center text-xs text-slate-500">
-              오늘 등록된 일반 안내사항이 없습니다. 새 공지가 발송되면 즉시 전체 화면으로 안내됩니다.
+            <div className="flex flex-wrap items-center justify-center sm:justify-between gap-2 rounded-xl border border-slate-800/60 bg-slate-900/40 px-4 py-3 text-xs text-slate-500">
+              <span className="hidden sm:inline-block sm:min-w-[8rem]" aria-hidden="true" />
+              <span className="text-center break-keep">
+                오늘 등록된 일반 안내사항이 없습니다. 새 공지가 발송되면 즉시 전체 화면으로 안내됩니다.
+              </span>
+              <span className="sm:min-w-[8rem] text-right text-xs text-slate-500/60 font-mono-tabular whitespace-nowrap shrink-0 select-none">
+                {lastSyncAt ? (isSyncing ? '동기화 중...' : `최근 확인 ${lastSyncAt}`) : ''}
+              </span>
             </div>
           )}
         </section>

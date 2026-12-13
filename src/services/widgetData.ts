@@ -731,6 +731,13 @@ function parseSinglePeriodEntry(entry: unknown, index?: number): TimetablePeriod
   return { period, subject, teacher, room };
 }
 
+export function formatTeacherHonorific(rawTeacher?: string): string {
+  const clean = (rawTeacher || '').trim();
+  if (!clean) return '';
+  if (/(선생님|교사)$/.test(clean)) return clean;
+  return `${clean} 선생님`;
+}
+
 function normalizePeriodList(rawList: unknown): TimetablePeriodItem[] {
   const byPeriod = new Map<number, TimetablePeriodItem>();
 

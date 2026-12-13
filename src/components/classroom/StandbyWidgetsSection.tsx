@@ -23,6 +23,7 @@ import {
   fetchMealsUnified,
   fetchTtimeTimetable,
   fetchWeatherAndAirQuality,
+  formatTeacherHonorific,
   getTodayKstWeekdayInfo,
   getTodayKstYmd,
   parseCustomMenuText,
@@ -153,34 +154,19 @@ const WeatherWidgetCard: React.FC<{
         ) : null}
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-slate-800/80 pt-3 text-xs text-slate-400 font-mono-tabular">
-        {data ? (
-          <>
-            {data.minTemp !== null && data.maxTemp !== null && (
-              <>
-                <span>
-                  최저 <strong className="text-sky-300 font-semibold">{data.minTemp}°</strong> / 최고{' '}
-                  <strong className="text-amber-300 font-semibold">{data.maxTemp}°</strong>
-                </span>
-                <span aria-hidden="true">·</span>
-              </>
-            )}
-            <span>습도 {data.humidity}%</span>
-            {data.pm10 !== null && data.pm10Grade && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>
-                  미세먼지{' '}
-                  <strong className={`font-semibold ${getDustGradeColorClass(data.pm10Grade)}`}>
-                    {data.pm10Grade}
-                  </strong>{' '}
-                  ({data.pm10}㎍/㎥)
-                </span>
-              </>
-            )}
-          </>
+      <div className="flex items-center border-t border-slate-800/80 pt-3 text-xs text-slate-400 font-mono-tabular">
+        {data && data.pm10 !== null && data.pm10Grade ? (
+          <span>
+            미세먼지{' '}
+            <strong className={`font-semibold ${getDustGradeColorClass(data.pm10Grade)}`}>
+              {data.pm10Grade}
+            </strong>{' '}
+            ({data.pm10}㎍/㎥)
+          </span>
+        ) : data ? (
+          <span>미세먼지 정보 없음</span>
         ) : (
-          <span>실시간 기온 및 대기질 정보</span>
+          <span>실시간 미세먼지 정보</span>
         )}
       </div>
     </article>
@@ -309,7 +295,7 @@ const MealWidgetCard: React.FC<{
         )}
       </div>
 
-      <div className="my-4 flex-1 flex flex-col justify-center">
+      <div className="mt-4 flex-1 flex flex-col justify-center">
         {!isConfigured ? (
           <div className="py-1 space-y-1.5">
             <div className="flex items-center gap-2 text-slate-300">
@@ -349,18 +335,6 @@ const MealWidgetCard: React.FC<{
             </p>
           </div>
         )}
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs text-slate-400 font-mono-tabular">
-        <span>
-          {dateLabel}
-          {activeCourse ? ` · ${activeCourse.mealType}` : ''}
-        </span>
-        {activeCourse?.calories ? (
-          <span>{activeCourse.calories}</span>
-        ) : activeCourse?.source === 'custom' ? (
-          <span>학교 입력 식단</span>
-        ) : null}
       </div>
     </article>
   );
@@ -534,6 +508,7 @@ const TimetableWidgetCard: React.FC<{
             {periods.map((item) => {
               const isHighlighted = highlight?.period === item.period;
               const isCurrent = isHighlighted && highlight.kind === 'current';
+              const teacherLabel = formatTeacherHonorific(item.teacher);
               return (
                 <li
                   key={item.period}
@@ -555,23 +530,23 @@ const TimetableWidgetCard: React.FC<{
                       |
                     </span>
                     <span
-                      className={`truncate font-semibold ${
+                      className={`min-w-0 truncate font-semibold ${
                         isHighlighted ? 'text-white' : 'text-slate-100'
                       }`}
                     >
                       {item.subject}
                     </span>
-                    {item.teacher && (
+                    {teacherLabel && (
                       <>
                         <span className="text-slate-700 shrink-0" aria-hidden="true">
                           |
                         </span>
                         <span
-                          className={`truncate text-xs whitespace-nowrap ${
+                          className={`text-xs whitespace-nowrap shrink-0 ${
                             isHighlighted ? 'text-amber-100/90 font-medium' : 'text-slate-400'
                           }`}
                         >
-                          {item.teacher}
+                          {teacherLabel}
                         </span>
                       </>
                     )}

@@ -26,6 +26,7 @@ import {
 import {
   type TimetablePeriodItem,
   fetchTtimeTimetable,
+  formatTeacherHonorific,
 } from '../../services/widgetData';
 import type { StandbyWidgetKey, StandbyWidgetSettings, SystemSettings } from '../../types';
 import { StandbyWidgetEditorForm } from '../common/StandbyWidgetEditorForm';
@@ -892,27 +893,30 @@ export const StandbyWidgetSettingsCard: React.FC<StandbyWidgetSettingsCardProps>
 
                   {ttimeTestResult.periods.length > 0 && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-2 border-t border-slate-200/70">
-                      {ttimeTestResult.periods.map((item) => (
-                        <div
-                          key={item.period}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px]"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span className="font-mono-tabular font-bold text-indigo-700 shrink-0">
-                              {item.period}교시
-                            </span>
-                            <span className="text-slate-300">|</span>
-                            <span className="font-semibold text-slate-900 truncate">
-                              {item.subject}
-                            </span>
+                      {ttimeTestResult.periods.map((item) => {
+                        const teacherLabel = formatTeacherHonorific(item.teacher);
+                        return (
+                          <div
+                            key={item.period}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px]"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="font-mono-tabular font-bold text-indigo-700 shrink-0">
+                                {item.period}교시
+                              </span>
+                              <span className="text-slate-300">|</span>
+                              <span className="font-semibold text-slate-900 truncate">
+                                {item.subject}
+                              </span>
+                            </div>
+                            {teacherLabel && (
+                              <span className="text-slate-500 shrink-0 whitespace-nowrap">
+                                {teacherLabel}
+                              </span>
+                            )}
                           </div>
-                          {item.teacher && (
-                            <span className="text-slate-500 shrink-0 whitespace-nowrap">
-                              {item.teacher}
-                            </span>
-                          )}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
