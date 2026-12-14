@@ -23,6 +23,7 @@ const ACTION_FILTERS = [
   '자동일괄회수',
   '공지삭제',
   '원격새로고침',
+  '원격학급변경',
   '무음설정변경',
   '자동회수설정변경',
   '칠판동기화',
@@ -48,9 +49,12 @@ function getActionBadgeClass(actionType: string): string {
       return 'border-emerald-200 bg-emerald-50 text-emerald-700';
     case '공지삭제':
     case '단말기삭제':
+    case '기기삭제':
       return 'border-rose-200 bg-rose-50 text-rose-700';
     case '칠판동기화':
     case '원격새로고침':
+    case '원격학급변경':
+    case '기기등록':
       return 'border-teal-200 bg-teal-50 text-teal-700';
     case '무음설정변경':
     case '자동회수설정변경':

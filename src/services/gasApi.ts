@@ -12,6 +12,7 @@ import type {
   PingResponse,
   PublicRoomsResponse,
   PublicStaffListResponse,
+  RegisteredDevice,
   ResolveUserEntryResponse,
   StandbyWidgetSettings,
   SystemSettings,
@@ -237,10 +238,42 @@ export async function loginUser(
 export async function verifyClassSetupPin(
   gasUrl: string,
   pin: string,
-): Promise<{ ok: boolean; authFailed?: boolean; locked?: boolean; remainingSeconds?: number; error?: string }> {
-  return postJsonGas<{ ok: boolean; authFailed?: boolean; locked?: boolean; remainingSeconds?: number; error?: string }>(gasUrl, {
+): Promise<{
+  ok: boolean;
+  setupToken?: string;
+  authFailed?: boolean;
+  locked?: boolean;
+  remainingSeconds?: number;
+  error?: string;
+}> {
+  return postJsonGas<{
+    ok: boolean;
+    setupToken?: string;
+    authFailed?: boolean;
+    locked?: boolean;
+    remainingSeconds?: number;
+    error?: string;
+  }>(gasUrl, {
     action: 'verifyClassSetupPin',
     pin: pin.trim(),
+  });
+}
+
+export async function registerClassroomDevice(
+  gasUrl: string,
+  params: {
+    deviceId: string;
+    roomId: string;
+    deviceName?: string;
+    setupToken?: string;
+  },
+): Promise<{ ok: boolean; device?: RegisteredDevice; version?: string }> {
+  return postJsonGas<{ ok: boolean; device?: RegisteredDevice; version?: string }>(gasUrl, {
+    action: 'registerDevice',
+    deviceId: params.deviceId.trim(),
+    roomId: params.roomId.trim(),
+    ...(params.deviceName ? { deviceName: params.deviceName.trim() } : {}),
+    ...(params.setupToken ? { setupToken: params.setupToken.trim() } : {}),
   });
 }
 
@@ -289,17 +322,23 @@ export async function fetchBoardSync(
   gasUrl: string,
   roomCode: string,
   screenState?: 'visible' | 'hidden',
+  deviceId?: string,
 ): Promise<BoardSyncResponse> {
   const resolvedState: 'visible' | 'hidden' =
     screenState ||
     (typeof document !== 'undefined' && document.visibilityState === 'hidden'
       ? 'hidden'
       : 'visible');
-  const url = buildGetUrl(gasUrl, {
+  const query: Record<string, string> = {
     action: 'boardSync',
     room: roomCode,
+    roomId: roomCode,
     state: resolvedState,
-  });
+  };
+  if (deviceId && deviceId.trim()) {
+    query.deviceId = deviceId.trim();
+  }
+  const url = buildGetUrl(gasUrl, query);
   return fetchJsonGet<BoardSyncResponse>(url);
 }
 
@@ -307,17 +346,23 @@ export async function sendBoardStateHeartbeat(
   gasUrl: string,
   roomCode: string,
   screenState: 'visible' | 'hidden',
+  deviceId?: string,
 ): Promise<void> {
   const cleanBase = gasUrl.trim();
   if (!cleanBase) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
   try {
-    const url = buildGetUrl(cleanBase, {
+    const query: Record<string, string> = {
       action: 'boardSync',
       room: roomCode,
+      roomId: roomCode,
       state: screenState,
-    });
+    };
+    if (deviceId && deviceId.trim()) {
+      query.deviceId = deviceId.trim();
+    }
+    const url = buildGetUrl(cleanBase, query);
     await fetch(url, {
       method: 'GET',
       redirect: 'follow',
@@ -452,6 +497,41 @@ export async function deleteBoard(gasUrl: string, authToken: string, roomCode: s
     action: 'deleteBoard',
     authToken,
     roomCode,
+  });
+}
+
+export async function updateDeviceRoom(
+  gasUrl: string,
+  authToken: string,
+  params: {
+    deviceId: string;
+    roomId: string;
+    deviceName?: string;
+  },
+) {
+  return postJsonGas<{
+    ok: boolean;
+    device: RegisteredDevice;
+    devices?: RegisteredDevice[];
+    version: string;
+  }>(gasUrl, {
+    action: 'updateDeviceRoom',
+    authToken,
+    deviceId: params.deviceId.trim(),
+    roomId: params.roomId.trim(),
+    ...(params.deviceName !== undefined ? { deviceName: params.deviceName.trim() } : {}),
+  });
+}
+
+export async function deleteRegisteredDevice(
+  gasUrl: string,
+  authToken: string,
+  deviceId: string,
+) {
+  return postJsonGas<{ ok: boolean; deviceId: string; version: string }>(gasUrl, {
+    action: 'deleteDevice',
+    authToken,
+    deviceId: deviceId.trim(),
   });
 }
 

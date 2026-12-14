@@ -268,7 +268,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
     e.preventDefault();
     const cleanName = nameInput.trim();
     if (!cleanName) {
-      setError('선생님 성함을 입력해 주세요.');
+      setError('선생님 이름을 입력해 주세요.');
       return;
     }
     setDropdownOpen(false);
@@ -412,8 +412,8 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                   <h1 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white break-keep">
                     알림On 시작하기
                   </h1>
-                  <p className="text-xs sm:text-sm leading-relaxed text-slate-300 break-keep [text-wrap:balance]">
-                    반갑습니다! 선생님 성함을 한 번만 입력하시면 담당 학급 또는 관리 화면으로 자동 연결됩니다.
+                  <p className="mx-auto max-w-[20rem] text-xs sm:text-sm leading-relaxed text-slate-300 break-keep text-balance">
+                    선생님 이름을 한번만 입력하면 앞으로 담당 학급 또는 관리 화면으로 자동 연결됩니다.
                   </p>
                 </div>
 
@@ -422,7 +422,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                     htmlFor="staff-start-name"
                     className="mb-1.5 block text-xs font-semibold text-amber-200/95"
                   >
-                    선생님 성함
+                    선생님 이름
                   </label>
                   <div className="relative">
                     <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-amber-400" />
@@ -448,7 +448,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                         if (error) setError('');
                       }}
                       onKeyDown={handleNameInputKeyDown}
-                      placeholder="성함, 초성(ㅎㄱㄷ), 반(3-1), 부서명 입력"
+                      placeholder="이름, 초성(ㅎㄱㄷ), 반(3-1), 부서명 입력"
                       autoFocus
                       autoComplete="off"
                       disabled={submitting}

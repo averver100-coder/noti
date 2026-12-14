@@ -17,6 +17,7 @@ import {
   POLL_INTERVAL_MS,
   STORAGE_KEYS,
   getFixedRoom,
+  getOrCreateDeviceId,
   getStoredGasUrl,
   parseWidgetOrder,
   sanitizeStandbyWidgetSettings,
@@ -52,6 +53,10 @@ import { StandbyWidgetsSection } from './StandbyWidgetsSection';
 interface ClassroomViewProps {
   roomCode: string;
   initialRoomName?: string;
+  isPreviewMode?: boolean;
+  initialToastMessage?: string | null;
+  onClearInitialToast?: () => void;
+  onRemoteRoomChanged?: (newRoomCode: string, newRoomName: string) => void;
   onResetFixedRoom: () => void;
 }
 
@@ -98,12 +103,20 @@ function savePendingAcks(roomCode: string, items: PendingAckItem[]) {
 export const ClassroomView: React.FC<ClassroomViewProps> = ({
   roomCode,
   initialRoomName,
+  isPreviewMode = false,
+  initialToastMessage,
+  onClearInitialToast,
+  onRemoteRoomChanged,
   onResetFixedRoom,
 }) => {
   const gasUrl = getStoredGasUrl();
   const isOnline = useOnlineStatus();
   const isAndroidDevice =
     typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+  const deviceId = useMemo(
+    () => (isPreviewMode ? '' : getOrCreateDeviceId()),
+    [isPreviewMode],
+  );
 
   const [now, setNow] = useState<Date>(() => new Date());
   const [roomInfo, setRoomInfo] = useState<RoomInfo>(() => ({
@@ -213,14 +226,36 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
       setIsSyncing(true);
       try {
         await flushPendingAcks();
-        const res = await fetchBoardSync(currentGasUrl, roomCode, currentScreenState);
+        const res = await fetchBoardSync(
+          currentGasUrl,
+          roomCode,
+          currentScreenState,
+          deviceId || undefined,
+        );
         setConnectionState('connected');
         setSyncError('');
         setLastSyncAt(formatClockHMS(new Date()));
 
+        // 관리자가 서버에서 이 기기의 할당 학급을 원격 변경한 경우 PIN/새로고침 없이 즉시 자동 전환
+        const reassignedRoomId = (res.assignedRoomId || '').trim();
+        if (
+          !isPreviewMode &&
+          res.roomChanged &&
+          reassignedRoomId &&
+          reassignedRoomId !== roomCode
+        ) {
+          const reassignedRoomName = (
+            res.assignedRoomName ||
+            res.roomInfo?.roomName ||
+            reassignedRoomId
+          ).trim();
+          onRemoteRoomChanged?.(reassignedRoomId, reassignedRoomName);
+          return;
+        }
+
         if (res.roomInfo) {
           setRoomInfo(res.roomInfo);
-          if (res.roomInfo.registered && getFixedRoom() === roomCode) {
+          if (!isPreviewMode && res.roomInfo.registered && getFixedRoom() === roomCode) {
             saveFixedRoom(roomCode, formatClassName(res.roomInfo.roomName));
           }
         }
@@ -278,7 +313,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
         setIsSyncing(false);
       }
     },
-    [flushPendingAcks, roomCode],
+    [deviceId, flushPendingAcks, isPreviewMode, onRemoteRoomChanged, roomCode],
   );
 
   const { triggerManualSync } = useSmartPolling({
@@ -304,7 +339,12 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
         if (nextState === 'visible') {
           void syncWithServer('visibility', 'visible');
         } else {
-          void sendBoardStateHeartbeat(currentGasUrl, roomCode, 'hidden');
+          void sendBoardStateHeartbeat(
+            currentGasUrl,
+            roomCode,
+            'hidden',
+            deviceId || undefined,
+          );
         }
       }, 2000);
     };
@@ -317,7 +357,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
         visibilityDebounceRef.current = null;
       }
     };
-  }, [roomCode, syncWithServer]);
+  }, [deviceId, roomCode, syncWithServer]);
 
   // 미확인 활성 공지 필터링 (긴급공지 우선 정렬)
   const unackedNotices = useMemo(() => {
@@ -441,6 +481,13 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
       setMinimizeToast(null);
     }, durationMs);
   }, []);
+
+  // 원격 학급 변경 직후 리마운트 시 5초간 안내 토스트 표시
+  useEffect(() => {
+    if (!initialToastMessage) return;
+    showMinimizeToast(initialToastMessage, 5000);
+    onClearInitialToast?.();
+  }, [initialToastMessage, onClearInitialToast, showMinimizeToast]);
 
   const handleRestoreFullScreen = useCallback(() => {
     setIsMiniBarMode(false);

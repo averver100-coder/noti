@@ -75,6 +75,15 @@ export interface BoardDevice {
   screenState?: 'visible' | 'hidden' | '';
 }
 
+export interface RegisteredDevice {
+  deviceId: string;
+  roomId: string;
+  deviceName: string;
+  lastSeen: string;
+  status: '온라인' | '오프라인';
+  screenState?: 'visible' | 'hidden' | '';
+}
+
 export interface AckLog {
   ackedAt: string;
   roomCode: string;
@@ -104,6 +113,9 @@ export type AuditActionType =
   | '위젯설정변경'
   | 'PIN변경'
   | 'PIN잠금'
+  | '기기등록'
+  | '원격학급변경'
+  | '기기삭제'
   | string;
 
 export interface ClassPeriod {
@@ -284,6 +296,10 @@ export interface BoardSyncResponse {
   ok: boolean;
   serverTime?: string;
   version?: string;
+  deviceId?: string;
+  roomChanged?: boolean;
+  assignedRoomId?: string;
+  assignedRoomName?: string;
   roomInfo?: RoomInfo;
   notices?: Notice[];
   ackedNoticeIds?: string[];
@@ -298,6 +314,7 @@ export interface AdminSyncResponse {
   version?: string;
   currentUser?: AuthUser;
   boards?: BoardDevice[];
+  devices?: RegisteredDevice[];
   notices?: Notice[];
   ackLogs?: AckLog[];
   auditLogs?: AuditLog[];

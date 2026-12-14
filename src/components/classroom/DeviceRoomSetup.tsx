@@ -18,12 +18,17 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getOrCreateDeviceId,
   getStoredGasUrl,
   loadCachedPublicRooms,
   saveCachedPublicRooms,
 } from '../../constants/config';
 import { usePinLockout } from '../../hooks/usePinLockout';
-import { fetchPublicRooms, verifyClassSetupPin } from '../../services/gasApi';
+import {
+  fetchPublicRooms,
+  registerClassroomDevice,
+  verifyClassSetupPin,
+} from '../../services/gasApi';
 import type { PublicRoom } from '../../types';
 import {
   type BoardGroupId,
@@ -64,11 +69,14 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
 }) => {
   const gasUrl = getStoredGasUrl();
 
+  const [deviceId] = useState<string>(() => getOrCreateDeviceId());
   const [isSetupVerified, setIsSetupVerified] = useState<boolean>(false);
+  const [setupToken, setSetupToken] = useState<string>('');
   const [setupPin, setSetupPin] = useState<string>('');
   const [showSetupPin, setShowSetupPin] = useState<boolean>(false);
   const [verifyingPin, setVerifyingPin] = useState<boolean>(false);
   const [pinError, setPinError] = useState<string>('');
+  const [confirmingRoom, setConfirmingRoom] = useState<boolean>(false);
 
   const {
     isLockedOut,
@@ -112,6 +120,7 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
       if (res.ok) {
         resetLockout();
         setSetupPin('');
+        setSetupToken(res.setupToken || '');
         setIsSetupVerified(true);
         return;
       }
@@ -230,10 +239,25 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
     });
   };
 
-  const handleConfirmRoom = () => {
-    if (!pendingRoom) return;
-    onSelectFixedRoom(pendingRoom.roomCode, pendingRoom.roomName);
+  const handleConfirmRoom = async () => {
+    if (!pendingRoom || confirmingRoom) return;
+    const target = pendingRoom;
+    const currentUrl = getStoredGasUrl();
+    setConfirmingRoom(true);
+    if (currentUrl && deviceId) {
+      try {
+        await registerClassroomDevice(currentUrl, {
+          deviceId,
+          roomId: target.roomCode,
+          setupToken: setupToken || undefined,
+        });
+      } catch {
+        // 구버전 GAS 배포 또는 일시적 네트워크 지연 시에도 다음 폴링에서 자동 등록되도록 진입 진행
+      }
+    }
+    setConfirmingRoom(false);
     setPendingRoom(null);
+    onSelectFixedRoom(target.roomCode, target.roomName);
   };
 
   return (
@@ -712,24 +736,40 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
               <p className="text-xs leading-relaxed text-slate-400">
                 확인하면 이 브라우저에 교실 정보가 영구 저장되어 다음 접속부터 별도 주소 입력 없이 바로{' '}
                 <strong className="text-slate-200">{formatClassName(pendingRoom.roomName)}</strong> 알림판이 실행됩니다.
-                추후 상단 교실명 옆 설정 아이콘으로 변경할 수 있습니다.
+                추후 상단 교실명 옆 설정 아이콘이나 최고관리자 원격 제어로 변경할 수 있습니다.
               </p>
+
+              <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/75 px-3.5 py-2 text-[11px] text-slate-400">
+                <span>등록 기기 식별 ID</span>
+                <span className="font-mono-tabular font-semibold text-sky-300">{deviceId}</span>
+              </div>
 
               <div className="flex items-center justify-end gap-2.5 pt-2">
                 <button
                   type="button"
+                  disabled={confirmingRoom}
                   onClick={() => setPendingRoom(null)}
-                  className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-300 hover:bg-slate-700 hover:text-white cursor-pointer"
+                  className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-300 hover:bg-slate-700 hover:text-white disabled:opacity-50 cursor-pointer"
                 >
                   취소
                 </button>
                 <button
                   type="button"
-                  onClick={handleConfirmRoom}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-sky-500 transition-colors cursor-pointer"
+                  disabled={confirmingRoom}
+                  onClick={() => void handleConfirmRoom()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer"
                 >
-                  <CheckCircle2 className="h-4 w-4" />
-                  이 교실로 고정하고 시작
+                  {confirmingRoom ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      기기 등록 중...
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-4 w-4" />
+                      이 교실로 고정하고 시작
+                    </>
+                  )}
                 </button>
               </div>
             </div>

@@ -11,9 +11,12 @@ const SHEET_LOGS = '확인로그';
 const SHEET_AUDIT = '감사로그';
 const SHEET_USERS = '사용자목록';
 const SHEET_SETTINGS = '시스템설정';
+const SHEET_DEVICES = '기기목록';
 const PROP_VERSION = 'DATA_VERSION';
 const SESSION_PREFIX = 'SES_';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12시간
+const SETUP_TOKEN_PREFIX = 'SETUP_';
+const SETUP_TOKEN_TTL_MS = 10 * 60 * 1000; // 10분
 const PIN_LOCK_PREFIX = 'PIN_LOCK_';
 const PIN_MAX_FAILURES = 5;
 const PIN_LOCKOUT_MS = 10 * 60 * 1000; // 10분 (600초)
@@ -189,12 +192,13 @@ function setupSheets() {
     ]]);
   }
 
-  // 시스템설정 시트 및 기본 행 4개 초기화
+  // 시스템설정 및 기기목록 시트 초기화
   ensureSystemSettingsSheet_(ss);
+  ensureDevicesSheet_(ss);
 
-  // 기본 시트(Sheet1 등)가 비어있고 위 6개 시트가 존재하면 정리
+  // 기본 시트(Sheet1 등)가 비어있고 위 7개 시트가 존재하면 정리
   const defaultSheet = ss.getSheetByName('시트1') || ss.getSheetByName('Sheet1');
-  if (defaultSheet && ss.getSheets().length > 6 && defaultSheet.getLastRow() === 0) {
+  if (defaultSheet && ss.getSheets().length > 7 && defaultSheet.getLastRow() === 0) {
     ss.deleteSheet(defaultSheet);
   }
 
@@ -661,8 +665,9 @@ function ensureSheetsReady_() {
         noticesSheet.setColumnWidth(12, 200);
       }
     }
-    // 기존 시스템설정 시트 누락 시 자동 생성 및 기본값 보완
+    // 기존 시스템설정 및 기기목록 시트 누락 시 자동 생성 및 기본값 보완
     ensureSystemSettingsSheet_(ss);
+    ensureDevicesSheet_(ss);
   }
   return ss;
 }
@@ -1196,6 +1201,187 @@ function readBoards_(ss, nowMs) {
   return boards;
 }
 
+function sanitizeDeviceId_(raw) {
+  const cleaned = normalizeText_(raw).replace(/[^A-Za-z0-9_-]/g, '');
+  return cleaned.slice(0, 48);
+}
+
+function ensureDevicesSheet_(ss) {
+  let sheet = ss.getSheetByName(SHEET_DEVICES);
+  const headers = ['기기ID', '할당학급', '기기별칭', '최근접속', '상태', '화면상태'];
+  const widths = [175, 120, 180, 210, 100, 110];
+
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_DEVICES);
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.getRange(1, 1, 1, headers.length)
+      .setBackground('#0F172A')
+      .setFontColor('#FFFFFF')
+      .setFontWeight('bold')
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+    sheet.setRowHeight(1, 34);
+    sheet.setFrozenRows(1);
+    const maxRows = Math.max(sheet.getMaxRows(), 500);
+    sheet.getRange(1, 1, maxRows, headers.length).setNumberFormat('@');
+    widths.forEach(function (w, idx) {
+      sheet.setColumnWidth(idx + 1, w);
+    });
+    return sheet;
+  }
+
+  const firstRow = sheet.getRange(1, 1, 1, headers.length).getValues()[0];
+  let updatedHeader = false;
+  for (let h = 0; h < headers.length; h++) {
+    if (String(firstRow[h] || '').trim() === '') {
+      sheet.getRange(1, h + 1).setValue(headers[h]);
+      updatedHeader = true;
+    }
+  }
+  if (updatedHeader) {
+    sheet.getRange(1, 1, 1, headers.length)
+      .setBackground('#0F172A')
+      .setFontColor('#FFFFFF')
+      .setFontWeight('bold')
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+    sheet.getRange(1, 1, Math.max(sheet.getMaxRows(), 500), headers.length).setNumberFormat('@');
+  }
+  return sheet;
+}
+
+function readDevices_(ss, nowMs) {
+  const sheet = ensureDevicesSheet_(ss);
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+
+  const colCount = Math.max(sheet.getLastColumn(), 6);
+  const values = sheet.getRange(2, 1, lastRow - 1, colCount).getValues();
+  const devices = [];
+  for (let i = 0; i < values.length; i++) {
+    const deviceId = sanitizeDeviceId_(values[i][0]);
+    if (!deviceId) continue;
+    const roomId = normalizeText_(values[i][1]);
+    const deviceName = normalizeText_(values[i][2]);
+    const lastSeen = normalizeText_(values[i][3]);
+    const rawScreenState = normalizeText_(values[i][5]).toLowerCase();
+    const screenState =
+      rawScreenState === 'hidden'
+        ? 'hidden'
+        : rawScreenState === 'visible'
+          ? 'visible'
+          : (lastSeen ? 'visible' : '');
+    let status = '오프라인';
+    if (lastSeen) {
+      const parsed = Date.parse(lastSeen);
+      if (!isNaN(parsed) && (nowMs - parsed) <= ONLINE_THRESHOLD_MS) {
+        status = '온라인';
+      }
+    }
+    devices.push({
+      rowIndex: i + 2,
+      deviceId: deviceId,
+      roomId: roomId,
+      deviceName: deviceName,
+      lastSeen: lastSeen,
+      status: status,
+      screenState: screenState
+    });
+  }
+  return devices;
+}
+
+function sanitizeDeviceOutput_(d) {
+  return {
+    deviceId: d.deviceId,
+    roomId: d.roomId,
+    deviceName: d.deviceName || '',
+    lastSeen: d.lastSeen || '',
+    status: d.status || '오프라인',
+    screenState: d.screenState || ''
+  };
+}
+
+function upsertDeviceRecord_(ss, deviceId, roomId, deviceName, nowIso, screenState, preserveNameIfEmpty) {
+  const sheet = ensureDevicesSheet_(ss);
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const devices = readDevices_(ss, nowMs);
+  const cleanState = screenState === 'hidden' ? 'hidden' : 'visible';
+
+  for (let i = 0; i < devices.length; i++) {
+    if (devices[i].deviceId === deviceId) {
+      const nextName =
+        preserveNameIfEmpty && !deviceName
+          ? devices[i].deviceName
+          : deviceName;
+      sheet.getRange(devices[i].rowIndex, 1, 1, 6)
+        .setNumberFormat('@')
+        .setValues([[deviceId, roomId, nextName, nowIso, '온라인', cleanState]]);
+      return {
+        deviceId: deviceId,
+        roomId: roomId,
+        deviceName: nextName,
+        lastSeen: nowIso,
+        status: '온라인',
+        screenState: cleanState
+      };
+    }
+  }
+
+  const nextRow = sheet.getLastRow() + 1;
+  sheet.getRange(nextRow, 1, 1, 6)
+    .setNumberFormat('@')
+    .setValues([[deviceId, roomId, deviceName || '', nowIso, '온라인', cleanState]]);
+  return {
+    deviceId: deviceId,
+    roomId: roomId,
+    deviceName: deviceName || '',
+    lastSeen: nowIso,
+    status: '온라인',
+    screenState: cleanState
+  };
+}
+
+function createSetupToken_(user) {
+  const token = Utilities.getUuid().replace(/-/g, '') + String(Date.now()).slice(-4);
+  const expiresAt = Date.now() + SETUP_TOKEN_TTL_MS;
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty(
+    SETUP_TOKEN_PREFIX + token,
+    JSON.stringify({
+      userId: user.userId,
+      name: user.name,
+      department: user.department || '',
+      role: user.role,
+      expiresAt: expiresAt
+    })
+  );
+  return token;
+}
+
+function verifySetupToken_(token) {
+  const clean = normalizeText_(token);
+  if (!clean) {
+    return { ok: false, error: '교실 기기 등록 인증 토큰이 필요합니다. PIN을 다시 입력해 주세요.' };
+  }
+  const props = PropertiesService.getScriptProperties();
+  const raw = props.getProperty(SETUP_TOKEN_PREFIX + clean);
+  if (!raw) {
+    return { ok: false, error: '교실 기기 등록 인증이 만료되었습니다. PIN을 다시 입력해 주세요.' };
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.expiresAt || Date.now() > Number(parsed.expiresAt)) {
+      props.deleteProperty(SETUP_TOKEN_PREFIX + clean);
+      return { ok: false, error: '교실 기기 등록 인증이 만료되었습니다. PIN을 다시 입력해 주세요.' };
+    }
+    return { ok: true, user: parsed };
+  } catch (err) {
+    props.deleteProperty(SETUP_TOKEN_PREFIX + clean);
+    return { ok: false, error: '교실 기기 등록 인증 정보가 올바르지 않습니다.' };
+  }
+}
+
 function readNotices_(ss) {
   const sheet = ss.getSheetByName(SHEET_NOTICES);
   const lastRow = sheet.getLastRow();
@@ -1532,7 +1718,7 @@ function doGet(e) {
   try {
     const params = (e && e.parameter) ? e.parameter : {};
     const action = normalizeText_(params.action);
-    const room = normalizeText_(params.room);
+    const room = normalizeText_(params.room || params.roomId);
     const authToken = normalizeText_(params.authToken);
     const now = new Date();
     const nowIso = now.toISOString();
@@ -1676,6 +1862,7 @@ function doGet(e) {
 
       const auditLogs = user.role === 'SUPER' ? readAuditLogs_(ss, 100) : [];
       const usersList = user.role === 'SUPER' ? readUsers_(ss).map(sanitizeUser_) : [];
+      const devicesList = user.role === 'SUPER' ? readDevices_(ss, nowMs).map(sanitizeDeviceOutput_) : [];
       const systemSettings = readSystemSettings_(ss);
 
       return jsonOutput_({
@@ -1684,6 +1871,7 @@ function doGet(e) {
         version: getVersion_(),
         currentUser: sanitizeUser_(user),
         boards: boards,
+        devices: devicesList,
         notices: filteredNotices,
         ackLogs: scopedAckLogs,
         auditLogs: auditLogs,
@@ -1735,6 +1923,19 @@ function doGet(e) {
       });
     }
 
+    if (action === 'getDevices') {
+      const auth = verifySession_(ss, authToken, ['SUPER']);
+      if (!auth.ok) {
+        return jsonOutput_({ ok: false, authRequired: true, error: auth.error });
+      }
+      return jsonOutput_({
+        ok: true,
+        serverTime: nowIso,
+        version: getVersion_(),
+        devices: readDevices_(ss, nowMs).map(sanitizeDeviceOutput_)
+      });
+    }
+
     if (action === 'neisSchoolSearch') {
       const query = normalizeText_(params.query);
       const settings = readSystemSettings_(ss);
@@ -1772,8 +1973,14 @@ function doGet(e) {
       return jsonOutput_({ ok: true, neisPayload: neisJson });
     }
 
-    // 전자칠판 모드 (room 파라미터 기반)
-    if (!room) {
+    // 전자칠판 모드 (room 파라미터 및 deviceId 기반 원격 학급 변경 동기화)
+    const isClassroomPollAction =
+      !action ||
+      action === 'boardSync' ||
+      action === 'getClassState' ||
+      action === 'pollNotices';
+
+    if (!isClassroomPollAction || !room) {
       return jsonOutput_({
         ok: false,
         error: 'room 또는 action 파라미터가 필요합니다.'
@@ -1783,13 +1990,16 @@ function doGet(e) {
     // 0) 하교 후 자동 회수 스케줄 시각 도래 시 별도 트리거 없이도 폴링 요청으로 즉시 정리
     checkAutoExpireIfDue_(ss);
 
-    // 1) 칠판목록에서 하트비트(마지막접속, 상태='온라인', 화면상태) 갱신
+    // 1) 기기목록(deviceId) 매핑 조회·자동 등록 및 원격 학급 변경 감지 + 칠판목록 하트비트 갱신
     const rawStateParam = normalizeText_(params.state).toLowerCase();
     const incomingScreenState = rawStateParam === 'hidden' ? 'hidden' : 'visible';
+    const incomingDeviceId = sanitizeDeviceId_(params.deviceId);
 
+    let effectiveRoom = room;
+    let roomChanged = false;
     let roomInfo = {
-      roomCode: room,
-      roomName: room,
+      roomCode: effectiveRoom,
+      roomName: effectiveRoom,
       ip: '',
       registered: false
     };
@@ -1797,10 +2007,45 @@ function doGet(e) {
     const lock = LockService.getScriptLock();
     const locked = lock.tryLock(4000);
     try {
+      if (incomingDeviceId) {
+        const devicesSheet = ensureDevicesSheet_(ss);
+        const devices = readDevices_(ss, nowMs);
+        let matchedDevice = null;
+        for (let d = 0; d < devices.length; d++) {
+          if (devices[d].deviceId === incomingDeviceId) {
+            matchedDevice = devices[d];
+            break;
+          }
+        }
+
+        if (matchedDevice && matchedDevice.roomId) {
+          if (matchedDevice.roomId !== room) {
+            roomChanged = true;
+            effectiveRoom = matchedDevice.roomId;
+          } else {
+            effectiveRoom = room;
+          }
+          devicesSheet.getRange(matchedDevice.rowIndex, 4, 1, 3)
+            .setNumberFormat('@')
+            .setValues([[nowIso, '온라인', incomingScreenState]]);
+        } else {
+          // 최초 통신 기기 자동 등록 (또는 할당학급이 비어 있는 기존 기기 보완)
+          upsertDeviceRecord_(ss, incomingDeviceId, room, '', nowIso, incomingScreenState, true);
+          effectiveRoom = room;
+        }
+      }
+
+      roomInfo = {
+        roomCode: effectiveRoom,
+        roomName: effectiveRoom,
+        ip: '',
+        registered: false
+      };
+
       const boardsSheet = ss.getSheetByName(SHEET_BOARDS);
       const boards = readBoards_(ss, nowMs);
       for (let i = 0; i < boards.length; i++) {
-        if (boards[i].roomCode === room) {
+        if (boards[i].roomCode === effectiveRoom) {
           roomInfo = {
             roomCode: boards[i].roomCode,
             roomName: boards[i].roomName,
@@ -1819,7 +2064,7 @@ function doGet(e) {
       }
     }
 
-    // 2) 활성, 예약발송 시각 도래, 미만료, 대상 일치 공지 필터링
+    // 2) 활성, 예약발송 시각 도래, 미만료, 대상 일치 공지 필터링 (원격 변경 시 새 학급 기준 즉시 반환)
     const allNotices = readNotices_(ss);
     const activeNotices = allNotices.filter(function (n) {
       if (!n.active) return false;
@@ -1833,7 +2078,7 @@ function doGet(e) {
       }
       if (n.target === 'ALL') return true;
       const targets = n.target.split(',').map(function (t) { return t.trim(); });
-      return targets.indexOf(room) !== -1;
+      return targets.indexOf(effectiveRoom) !== -1;
     }).map(function (n) {
       return {
         id: n.id,
@@ -1855,7 +2100,7 @@ function doGet(e) {
     const logs = readLogs_(ss);
     const ackedMap = {};
     for (let j = 0; j < logs.length; j++) {
-      if (logs[j].roomCode === room && logs[j].status === '확인완료') {
+      if (logs[j].roomCode === effectiveRoom && logs[j].status === '확인완료') {
         ackedMap[logs[j].noticeId] = true;
       }
     }
@@ -1870,6 +2115,10 @@ function doGet(e) {
       ok: true,
       serverTime: nowIso,
       version: effectiveVersion,
+      deviceId: incomingDeviceId || undefined,
+      roomChanged: roomChanged,
+      assignedRoomId: effectiveRoom,
+      assignedRoomName: roomInfo.roomName,
       roomInfo: roomInfo,
       notices: activeNotices,
       ackedNoticeIds: Object.keys(ackedMap),
@@ -2001,8 +2250,53 @@ function doPost(e) {
       }
 
       clearPinFailures_(scopeKey);
+      const setupToken = createSetupToken_(matched);
       return jsonOutput_({
-        ok: true
+        ok: true,
+        setupToken: setupToken
+      });
+    }
+
+    // 0-0-2) 교실 전자칠판 기기(deviceId) 초기 등록 또는 현장 PIN 재등록
+    if (action === 'registerDevice') {
+      const deviceId = sanitizeDeviceId_(payload.deviceId);
+      const roomId = normalizeText_(payload.roomId || payload.roomCode);
+      const deviceName = normalizeText_(payload.deviceName).slice(0, 60);
+
+      if (!deviceId || deviceId.length < 4) {
+        return jsonOutput_({ ok: false, error: '유효한 기기 ID(deviceId)가 필요합니다.' });
+      }
+      if (!roomId || roomId.length > 40) {
+        return jsonOutput_({ ok: false, error: '할당할 학급(호실 코드)을 올바르게 선택해 주세요.' });
+      }
+
+      let registerActor = '교실 기기 설정';
+      const setupAuth = verifySetupToken_(payload.setupToken);
+      if (setupAuth.ok) {
+        registerActor = setupAuth.user.name + (setupAuth.user.department ? ' (' + setupAuth.user.department + ')' : '');
+      } else {
+        const sessionAuth = verifySession_(ss, payload.authToken, ['SUPER', 'ADMIN', 'TEACHER']);
+        if (!sessionAuth.ok) {
+          return jsonOutput_({ ok: false, authRequired: true, error: setupAuth.error });
+        }
+        registerActor = formatActorLabel_(sessionAuth.user);
+      }
+
+      const savedDevice = upsertDeviceRecord_(ss, deviceId, roomId, deviceName, nowIso, 'visible', true);
+      writeAuditLog_(
+        ss,
+        registerActor,
+        '기기등록',
+        deviceId,
+        '교실 단말기 등록/학급 지정',
+        roomId,
+        '기기 ID ' + deviceId + ' -> ' + roomId + (savedDevice.deviceName ? ' (' + savedDevice.deviceName + ')' : '')
+      );
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        device: savedDevice,
+        version: version
       });
     }
 
@@ -2616,6 +2910,112 @@ function doPost(e) {
         }
       }
       return jsonOutput_({ ok: false, error: '해당 호실을 찾을 수 없습니다.' });
+    }
+
+    // 4-1) 등록 기기(단말기) 할당 학급 원격 변경 (SUPER 전용)
+    if (action === 'updateDeviceRoom') {
+      if (currentUser.role !== 'SUPER') {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 단말기 할당 학급을 원격으로 변경할 수 있습니다.' });
+      }
+
+      const deviceId = sanitizeDeviceId_(payload.deviceId);
+      const nextRoomId = normalizeText_(payload.roomId || payload.roomCode);
+      const hasDeviceName = payload.deviceName !== undefined;
+      const nextDeviceName = hasDeviceName ? normalizeText_(payload.deviceName).slice(0, 60) : '';
+
+      if (!deviceId) {
+        return jsonOutput_({ ok: false, error: '변경할 기기 ID(deviceId)가 필요합니다.' });
+      }
+      if (!nextRoomId || nextRoomId.length > 40) {
+        return jsonOutput_({ ok: false, error: '새로 할당할 학급(호실 코드)을 올바르게 선택해 주세요.' });
+      }
+
+      const devicesSheet = ensureDevicesSheet_(ss);
+      const nowMs = now.getTime();
+      const devices = readDevices_(ss, nowMs);
+      let targetDevice = null;
+      for (let i = 0; i < devices.length; i++) {
+        if (devices[i].deviceId === deviceId) {
+          targetDevice = devices[i];
+          break;
+        }
+      }
+
+      if (!targetDevice) {
+        return jsonOutput_({ ok: false, error: '등록된 기기 목록에서 해당 단말기(' + deviceId + ')를 찾을 수 없습니다.' });
+      }
+
+      const resolvedName = hasDeviceName ? nextDeviceName : targetDevice.deviceName;
+      devicesSheet.getRange(targetDevice.rowIndex, 2, 1, 2)
+        .setNumberFormat('@')
+        .setValues([[nextRoomId, resolvedName]]);
+
+      const prevRoomId = targetDevice.roomId || '-';
+      writeAuditLog_(
+        ss,
+        actor,
+        '원격학급변경',
+        deviceId,
+        '단말기 원격 학급 변경',
+        nextRoomId,
+        '기기 ' + deviceId + (resolvedName ? ' (' + resolvedName + ')' : '') + ': ' + prevRoomId + ' → ' + nextRoomId
+      );
+
+      const version = bumpVersion_();
+      const updatedDevices = readDevices_(ss, nowMs).map(sanitizeDeviceOutput_);
+      let updatedDevice = null;
+      for (let k = 0; k < updatedDevices.length; k++) {
+        if (updatedDevices[k].deviceId === deviceId) {
+          updatedDevice = updatedDevices[k];
+          break;
+        }
+      }
+
+      return jsonOutput_({
+        ok: true,
+        device: updatedDevice || {
+          deviceId: deviceId,
+          roomId: nextRoomId,
+          deviceName: resolvedName,
+          lastSeen: targetDevice.lastSeen,
+          status: targetDevice.status,
+          screenState: targetDevice.screenState
+        },
+        devices: updatedDevices,
+        version: version
+      });
+    }
+
+    // 4-2) 등록 기기(단말기) 삭제 (SUPER 전용)
+    if (action === 'deleteDevice') {
+      if (currentUser.role !== 'SUPER') {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 등록 기기를 삭제할 수 있습니다.' });
+      }
+
+      const deviceId = sanitizeDeviceId_(payload.deviceId);
+      if (!deviceId) {
+        return jsonOutput_({ ok: false, error: '삭제할 기기 ID가 필요합니다.' });
+      }
+
+      const devicesSheet = ensureDevicesSheet_(ss);
+      const devices = readDevices_(ss, now.getTime());
+      for (let i = 0; i < devices.length; i++) {
+        if (devices[i].deviceId === deviceId) {
+          devicesSheet.deleteRow(devices[i].rowIndex);
+          writeAuditLog_(
+            ss,
+            actor,
+            '기기삭제',
+            deviceId,
+            '등록 단말기 삭제',
+            devices[i].roomId || '-',
+            '기기 ID ' + deviceId + ' (할당학급: ' + (devices[i].roomId || '-') + ') 삭제'
+          );
+          const version = bumpVersion_();
+          return jsonOutput_({ ok: true, deviceId: deviceId, version: version });
+        }
+      }
+      return jsonOutput_({ ok: false, error: '해당 기기 ID를 찾을 수 없습니다.' });
     }
 
     // 5) 교직원 계정 생성/수정 (SUPER 전용)

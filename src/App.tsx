@@ -189,6 +189,8 @@ export default function App() {
   const [viewMode, setViewMode] = useState<AppViewMode>(initialState.viewMode);
   const [activeRoomCode, setActiveRoomCode] = useState<string>(initialState.activeRoomCode);
   const [activeRoomName, setActiveRoomName] = useState<string>(initialState.activeRoomName);
+  const [isPreviewRoom, setIsPreviewRoom] = useState<boolean>(false);
+  const [remoteRoomToast, setRemoteRoomToast] = useState<string | null>(null);
   const [authSession, setAuthSession] = useState<AuthSession | null>(initialState.authSession);
   const [isGasModalOpen, setIsGasModalOpen] = useState(false);
   const [isSuperAuthModalOpen, setIsSuperAuthModalOpen] = useState(false);
@@ -200,6 +202,7 @@ export default function App() {
       setViewMode(next.viewMode);
       setActiveRoomCode(next.activeRoomCode);
       setActiveRoomName(next.activeRoomName);
+      setIsPreviewRoom(false);
       setAuthSession(next.authSession);
     };
 
@@ -254,6 +257,31 @@ export default function App() {
     navigateBrowserPath('/', true);
     setActiveRoomCode(cleanCode);
     setActiveRoomName(cleanName);
+    setIsPreviewRoom(false);
+    setViewMode('classroom');
+  }, []);
+
+  // 관리자에 의해 단말기 할당 학급이 원격 변경된 경우 PIN 재입력·수동 새로고침 없이 자동 반영
+  const handleRemoteRoomChanged = useCallback((newRoomCode: string, newRoomName: string) => {
+    const cleanCode = newRoomCode.trim();
+    if (!cleanCode) return;
+    const formattedName = formatClassName((newRoomName || cleanCode).trim());
+    saveFixedRoom(cleanCode, formattedName);
+
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('room')) {
+        url.searchParams.set('room', cleanCode);
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // 무시
+    }
+
+    setIsPreviewRoom(false);
+    setActiveRoomCode(cleanCode);
+    setActiveRoomName(formattedName);
+    setRemoteRoomToast(`관리자에 의해 교실 설정이 ${formattedName}으로 원격 변경되었습니다.`);
     setViewMode('classroom');
   }, []);
 
@@ -263,13 +291,15 @@ export default function App() {
     navigateBrowserPath('/class', true);
     setActiveRoomCode('');
     setActiveRoomName('');
+    setIsPreviewRoom(false);
     setViewMode('setup');
   }, []);
 
-  // 관리자 대시보드 / 로그인 화면에서 특정 교실 미리보기 열기
+  // 관리자 대시보드 / 로그인 화면에서 특정 교실 미리보기 열기 (실제 기기 ID 미전송)
   const handlePreviewRoom = useCallback((targetRoom: string) => {
     const cleanRoom = targetRoom.trim();
     if (!cleanRoom) return;
+    setIsPreviewRoom(true);
     setActiveRoomCode(cleanRoom);
     setActiveRoomName('');
     setViewMode('classroom');
@@ -372,6 +402,10 @@ export default function App() {
     ? `${formatClassName(fixedRoomNameForBack || fixedRoomForBack)} 전자칠판으로 돌아가기`
     : '알림On 시작 화면으로 돌아가기';
 
+  const handleClearRemoteRoomToast = useCallback(() => {
+    setRemoteRoomToast(null);
+  }, []);
+
   return (
     <>
       {viewMode === 'classroom' && activeRoomCode ? (
@@ -379,6 +413,10 @@ export default function App() {
           key={`${activeRoomCode}-${gasUrlVersion}`}
           roomCode={activeRoomCode}
           initialRoomName={activeRoomName}
+          isPreviewMode={isPreviewRoom}
+          initialToastMessage={remoteRoomToast}
+          onClearInitialToast={handleClearRemoteRoomToast}
+          onRemoteRoomChanged={handleRemoteRoomChanged}
           onResetFixedRoom={handleResetFixedRoom}
         />
       ) : viewMode === 'homeroom' && authSession ? (

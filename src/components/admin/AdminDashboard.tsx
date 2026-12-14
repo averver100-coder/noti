@@ -30,6 +30,7 @@ import {
   GasApiError,
   createNotice,
   deleteBoard,
+  deleteRegisteredDevice,
   deleteUser,
   expireDayNotices,
   fetchAdminSync,
@@ -40,6 +41,7 @@ import {
   toggleNotice,
   triggerGlobalReload,
   updateAutoExpireSchedule,
+  updateDeviceRoom,
   updateSilentSettings,
   updateWidgetSettings,
 } from '../../services/gasApi';
@@ -54,6 +56,7 @@ import type {
   Notice,
   NoticeType,
   ParsedBoardInput,
+  RegisteredDevice,
   StandbyWidgetSettings,
   SystemSettings,
   UserRole,
@@ -118,6 +121,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const [activeTab, setActiveTab] = useState<AdminTab>('notices');
   const [boards, setBoards] = useState<BoardDevice[]>([]);
+  const [devices, setDevices] = useState<RegisteredDevice[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [ackLogs, setAckLogs] = useState<AckLog[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
@@ -255,6 +259,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
       const nextBoards = res.boards || [];
       setBoards(nextBoards);
+      if (isSuperAdmin && Array.isArray(res.devices)) {
+        setDevices(res.devices);
+      } else if (!isSuperAdmin) {
+        setDevices([]);
+      }
       if (nextBoards.length > 0) {
         saveCachedPublicRooms(nextBoards);
       }
@@ -294,6 +303,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     currentUser.userId,
     gasUrlVersion,
     handleAuthError,
+    isSuperAdmin,
     onUserUpdated,
   ]);
 
@@ -462,6 +472,54 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } catch (err) {
       if (handleAuthError(err)) return;
       showToast('error', err instanceof Error ? err.message : '삭제에 실패했습니다.');
+    }
+  };
+
+  const handleUpdateDeviceRoom = async (
+    deviceId: string,
+    roomId: string,
+    deviceName?: string,
+  ) => {
+    const currentUrl = getStoredGasUrl();
+    if (!currentUrl) return;
+    try {
+      const res = await updateDeviceRoom(currentUrl, authToken, {
+        deviceId,
+        roomId,
+        deviceName,
+      });
+      if (Array.isArray(res.devices)) {
+        setDevices(res.devices);
+      } else if (res.device) {
+        setDevices((prev) =>
+          prev.map((d) => (d.deviceId === deviceId ? res.device : d)),
+        );
+      }
+      showToast(
+        'success',
+        '원격 학급 변경이 예약되었습니다. 단말기 다음 통신 시 자동 반영됩니다.',
+      );
+      void loadAdminData();
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      const message =
+        err instanceof Error ? err.message : '원격 학급 변경에 실패했습니다.';
+      showToast('error', message);
+      throw err;
+    }
+  };
+
+  const handleDeleteDevice = async (deviceId: string) => {
+    const currentUrl = getStoredGasUrl();
+    if (!currentUrl) return;
+    try {
+      await deleteRegisteredDevice(currentUrl, authToken, deviceId);
+      setDevices((prev) => prev.filter((d) => d.deviceId !== deviceId));
+      showToast('success', `등록 기기(${deviceId})가 목록에서 삭제되었습니다.`);
+      void loadAdminData();
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      showToast('error', err instanceof Error ? err.message : '기기 삭제에 실패했습니다.');
     }
   };
 
@@ -951,11 +1009,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           ) : activeTab === 'boards' && canManageBoards ? (
             <BoardManagerTab
               boards={boards}
+              devices={devices}
               loading={loading}
               isSuperAdmin={isSuperAdmin}
               onRefresh={() => void triggerManualSync()}
               onOpenIPassModal={() => setIsIPassModalOpen(true)}
               onDeleteBoard={handleDeleteBoard}
+              onUpdateDeviceRoom={handleUpdateDeviceRoom}
+              onDeleteDevice={handleDeleteDevice}
               onPreviewRoom={onPreviewRoom}
             />
           ) : activeTab === 'remote' && canManageRemoteControl ? (

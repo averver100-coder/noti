@@ -36,6 +36,7 @@ export const DEFAULT_PRODUCTION_BASE_URL = 'https://noti.srider.kr';
 
 export const STORAGE_KEYS = {
   GAS_URL: 'alim_on_gas_url',
+  DEVICE_ID: 'noti_device_id',
   FIXED_ROOM: 'noti_classroom_id',
   LEGACY_FIXED_ROOM: 'noti_fixed_room',
   FIXED_ROOM_NAME: 'noti_fixed_room_name',
@@ -528,6 +529,50 @@ export function clearFixedRoom(): void {
   } catch {
     // 무시
   }
+}
+
+const DEVICE_ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function generateDeviceId(): string {
+  const length = 8;
+  let suffix = '';
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(length);
+      crypto.getRandomValues(bytes);
+      for (let i = 0; i < length; i += 1) {
+        suffix += DEVICE_ID_ALPHABET[bytes[i] % DEVICE_ID_ALPHABET.length];
+      }
+      return `DEV-${suffix}`;
+    }
+  } catch {
+    // fallback below
+  }
+  for (let i = 0; i < length; i += 1) {
+    suffix += DEVICE_ID_ALPHABET[Math.floor(Math.random() * DEVICE_ID_ALPHABET.length)];
+  }
+  return `DEV-${suffix}`;
+}
+
+export function getStoredDeviceId(): string {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.DEVICE_ID)?.trim() || '';
+    return /^[A-Za-z0-9_-]{4,64}$/.test(raw) ? raw : '';
+  } catch {
+    return '';
+  }
+}
+
+export function getOrCreateDeviceId(): string {
+  const existing = getStoredDeviceId();
+  if (existing) return existing;
+  const created = generateDeviceId();
+  try {
+    localStorage.setItem(STORAGE_KEYS.DEVICE_ID, created);
+  } catch {
+    // localStorage 사용 불가 시 메모리 ID 반환
+  }
+  return created;
 }
 
 export function loadCachedPublicRooms(): PublicRoom[] {
