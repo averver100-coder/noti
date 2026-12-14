@@ -59,7 +59,7 @@ import type {
   UserRole,
 } from '../../types';
 import { formatClockHMS } from '../../utils/date';
-import { canUserManageNotice } from '../../utils/noticePermission';
+import { canUserManageNotice, canUserViewNotice } from '../../utils/noticePermission';
 import { NoticeOverlay } from '../classroom/NoticeOverlay';
 import { BrandLogo } from '../common/BrandLogo';
 import { ChangePinModal } from '../common/ChangePinModal';
@@ -244,6 +244,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setLoading(true);
     try {
       const res = await fetchAdminSync(currentUrl, authToken);
+      const effectiveUser = res.currentUser || {
+        userId: currentUser.userId,
+        name: currentUser.name,
+        department: currentUser.department,
+        role: currentUser.role,
+      };
       if (res.currentUser) {
         onUserUpdated(res.currentUser);
       }
@@ -252,7 +258,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (nextBoards.length > 0) {
         saveCachedPublicRooms(nextBoards);
       }
-      setNotices(res.notices || []);
+      const scopedNotices = (res.notices || []).filter((n) =>
+        canUserViewNotice(n, effectiveUser),
+      );
+      setNotices(scopedNotices);
       setAckLogs(res.ackLogs || []);
       if (canViewAudit && Array.isArray(res.auditLogs)) {
         setAuditLogs(res.auditLogs);
@@ -275,7 +284,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [authToken, canManageUsers, canViewAudit, gasUrlVersion, handleAuthError, onUserUpdated]);
+  }, [
+    authToken,
+    canManageUsers,
+    canViewAudit,
+    currentUser.department,
+    currentUser.name,
+    currentUser.role,
+    currentUser.userId,
+    gasUrlVersion,
+    handleAuthError,
+    onUserUpdated,
+  ]);
 
   const loadAuditLogsOnly = useCallback(async () => {
     const currentUrl = getStoredGasUrl();

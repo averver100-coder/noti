@@ -51,7 +51,7 @@ import {
   isNoticeExpired,
   isNoticeScheduledPending,
 } from '../../utils/date';
-import { canUserManageNotice } from '../../utils/noticePermission';
+import { canUserManageNotice, canUserViewNotice } from '../../utils/noticePermission';
 import { compareBoardsSmart, formatRoomNameDisplay } from '../../utils/room';
 import { classifyBoardConnection } from '../admin/BoardConnectionBadge';
 import { BrandLogo } from '../common/BrandLogo';
@@ -226,7 +226,16 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
       if (nextBoards.length > 0) {
         saveCachedPublicRooms(nextBoards);
       }
-      setNotices(res.notices || []);
+      const effectiveUser = res.currentUser || {
+        userId: currentUser.userId,
+        name: currentUser.name,
+        department: currentUser.department,
+        role: currentUser.role,
+      };
+      const scopedNotices = (res.notices || []).filter((n) =>
+        canUserViewNotice(n, effectiveUser),
+      );
+      setNotices(scopedNotices);
       setAckLogs(res.ackLogs || []);
       setLastSyncAt(formatClockHMS(new Date()));
       setErrorMsg('');
@@ -236,7 +245,16 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [authToken, gasUrlVersion, handleAuthError, onUserUpdated]);
+  }, [
+    authToken,
+    currentUser.department,
+    currentUser.name,
+    currentUser.role,
+    currentUser.userId,
+    gasUrlVersion,
+    handleAuthError,
+    onUserUpdated,
+  ]);
 
   const { triggerManualSync } = useSmartPolling({
     enabled: Boolean(gasUrl),
@@ -289,11 +307,12 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
     };
   }, [activeBoard, nowMs, selectedRoomCode]);
 
-  // 우리 반에 발송된 최근 공지 목록 (전체 공지 ALL 제외, 우리 반 전용 공지 중심)
+  // 우리 반에 발송된 최근 공지 목록 (비-SUPER 사용자는 본인이 작성한 공지만 표시)
   const homeroomNotices = useMemo(() => {
     if (!selectedRoomCode) return [];
     return notices
       .filter((n) => {
+        if (!canUserViewNotice(n, currentUser)) return false;
         if (!n.target || n.target.toUpperCase() === 'ALL') return false;
         const targets = n.target
           .split(',')
@@ -302,7 +321,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
         return targets.includes(selectedRoomCode);
       })
       .slice(0, 20);
-  }, [notices, selectedRoomCode]);
+  }, [notices, selectedRoomCode, currentUser]);
 
   // 우리 반 확인 완료된 공지 ID 집합
   const ackedNoticeIdsForRoom = useMemo(() => {
@@ -852,7 +871,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
           <div className="flex items-center justify-between">
             <div>
               <h2 className="font-display text-base font-bold tracking-normal text-slate-900">
-                최근 우리 반 발송 내역
+                {currentUser.role === 'SUPER' ? '최근 우리 반 발송 내역' : '내가 발송한 공지 내역'}
               </h2>
               <p className="text-xs text-slate-500">
                 이전에 보낸 공지를 불러와 수정하거나 칠판에서 바로 내릴 수 있습니다.
@@ -865,7 +884,9 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
 
           {homeroomNotices.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-10 text-center text-xs sm:text-sm text-slate-500">
-              아직 {activeRoomName}에 발송한 알림 내역이 없습니다.
+              {currentUser.role === 'SUPER'
+                ? `아직 ${activeRoomName}에 발송한 알림 내역이 없습니다.`
+                : '아직 발송한 공지사항이 없습니다. 상단에서 새 공지를 작성해 발송해 보세요.'}
             </div>
           ) : (
             <div className="space-y-3">

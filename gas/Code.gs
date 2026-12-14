@@ -697,13 +697,12 @@ function formatActorLabel_(user) {
 }
 
 /**
- * 공지 제어 권한(삭제 / 조기 종료 / 다시 활성화 / 재발송 / 예약 취소 / 즉시 발송) 검증
- * - 최고관리자(SUPER): 모든 공지 제어 가능
- * - 그 외 모든 사용자(부장교사 ADMIN · 담임교사 TEACHER 등): 본인 작성 공지만 제어 가능
+ * 공지 작성자가 요청 사용자 본인인지 검증
+ * - authorId가 기록된 행은 authorId 일치 여부만 엄격 비교
+ * - authorId가 비어 있는 과거 행에 한해 authorName("성함 (부서)" 또는 성함 포함) 하위 호환 매칭
  */
-function canUserManageNotice_(user, notice) {
+function isNoticeOwnedByUser_(user, notice) {
   if (!user || !notice) return false;
-  if (normalizeRole_(user.role) === 'SUPER') return true;
 
   const noticeAuthorId = normalizeText_(notice.authorId);
   const currentUserId = normalizeText_(user.userId);
@@ -711,14 +710,63 @@ function canUserManageNotice_(user, notice) {
     return Boolean(currentUserId) && noticeAuthorId === currentUserId;
   }
 
-  // 레거시 공지(authorId 미기록 행)에 한해 작성자 표시명("성함 (부서)" 또는 "성함") 일치 여부 확인
   const noticeAuthorName = normalizeText_(notice.authorName);
+  if (!noticeAuthorName) return false;
+
   const expectedActorLabel = normalizeText_(formatActorLabel_(user));
-  if (noticeAuthorName && expectedActorLabel) {
-    return noticeAuthorName === expectedActorLabel;
+  if (expectedActorLabel && noticeAuthorName === expectedActorLabel) {
+    return true;
+  }
+
+  const userName = normalizeText_(user.name);
+  if (userName.length >= 2 && noticeAuthorName.indexOf(userName) !== -1) {
+    return true;
   }
 
   return false;
+}
+
+/**
+ * 공지 조회 및 제어 권한(조회 / 삭제 / 조기 종료 / 다시 활성화 / 재발송 / 예약 취소 / 즉시 발송) 검증
+ * - 최고관리자(SUPER): 모든 공지 조회·제어 가능
+ * - 그 외 모든 사용자(부장교사 ADMIN · 담임교사 TEACHER 등): 본인 작성 공지만 조회·제어 가능
+ */
+function canUserManageNotice_(user, notice) {
+  if (!user || !notice) return false;
+  if (normalizeRole_(user.role) === 'SUPER') return true;
+  return isNoticeOwnedByUser_(user, notice);
+}
+
+function serializeNoticeForClient_(n) {
+  return {
+    id: n.id,
+    type: n.type,
+    target: n.target,
+    title: n.title,
+    content: n.content,
+    createdAt: n.createdAt,
+    expiresAt: n.expiresAt,
+    active: n.active,
+    updatedAt: n.updatedAt,
+    authorId: n.authorId,
+    authorName: n.authorName,
+    scheduledAt: n.scheduledAt || ''
+  };
+}
+
+/**
+ * 요청자 권한에 따라 조회 가능한 공지 목록만 필터링하여 반환
+ * - SUPER: 전체 공지
+ * - 비-SUPER(부장교사/담임교사/일반교직원): 본인 작성 공지만 반환
+ */
+function filterNoticesForUser_(user, allNotices) {
+  if (!user || !Array.isArray(allNotices)) return [];
+  const isSuper = normalizeRole_(user.role) === 'SUPER';
+  return allNotices
+    .filter(function (n) {
+      return isSuper || isNoticeOwnedByUser_(user, n);
+    })
+    .map(serializeNoticeForClient_);
 }
 
 function readUsers_(ss) {
@@ -1612,32 +1660,20 @@ function doGet(e) {
       });
 
       const allNotices = readNotices_(ss);
-      const filteredNotices = allNotices.filter(function (n) {
-        if (user.role !== 'TEACHER') return true;
-        if (n.authorId && n.authorId === user.userId) return true;
-        if (n.target === 'ALL') return true;
-        const targets = parseRoomList_(n.target);
-        return targets.some(function (t) {
-          return user.assignedRooms.indexOf(t) !== -1;
-        });
-      }).map(function (n) {
-        return {
-          id: n.id,
-          type: n.type,
-          target: n.target,
-          title: n.title,
-          content: n.content,
-          createdAt: n.createdAt,
-          expiresAt: n.expiresAt,
-          active: n.active,
-          updatedAt: n.updatedAt,
-          authorId: n.authorId,
-          authorName: n.authorName,
-          scheduledAt: n.scheduledAt || ''
-        };
-      });
+      const filteredNotices = filterNoticesForUser_(user, allNotices);
 
-      const ackLogs = readLogs_(ss);
+      const allAckLogs = readLogs_(ss);
+      let scopedAckLogs = allAckLogs;
+      if (normalizeRole_(user.role) !== 'SUPER') {
+        const visibleNoticeIdMap = {};
+        for (let i = 0; i < filteredNotices.length; i++) {
+          visibleNoticeIdMap[filteredNotices[i].id] = true;
+        }
+        scopedAckLogs = allAckLogs.filter(function (log) {
+          return Boolean(visibleNoticeIdMap[log.noticeId]);
+        });
+      }
+
       const auditLogs = user.role === 'SUPER' ? readAuditLogs_(ss, 100) : [];
       const usersList = user.role === 'SUPER' ? readUsers_(ss).map(sanitizeUser_) : [];
       const systemSettings = readSystemSettings_(ss);
@@ -1649,10 +1685,26 @@ function doGet(e) {
         currentUser: sanitizeUser_(user),
         boards: boards,
         notices: filteredNotices,
-        ackLogs: ackLogs,
+        ackLogs: scopedAckLogs,
         auditLogs: auditLogs,
         users: usersList,
         systemSettings: systemSettings
+      });
+    }
+
+    if (action === 'getNotices' || action === 'listNotices') {
+      const auth = verifySession_(ss, authToken, ['SUPER', 'ADMIN', 'TEACHER']);
+      if (!auth.ok) {
+        return jsonOutput_({ ok: false, authRequired: true, error: auth.error });
+      }
+      const user = auth.user;
+      checkAutoExpireIfDue_(ss);
+      const filteredNotices = filterNoticesForUser_(user, readNotices_(ss));
+      return jsonOutput_({
+        ok: true,
+        serverTime: nowIso,
+        version: getVersion_(),
+        notices: filteredNotices
       });
     }
 

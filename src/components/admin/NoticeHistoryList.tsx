@@ -17,7 +17,11 @@ import {
   isNoticeExpired,
   isNoticeScheduledPending,
 } from '../../utils/date';
-import { canUserManageNotice } from '../../utils/noticePermission';
+import {
+  canUserManageNotice,
+  canUserViewNotice,
+  isNoticeAuthor,
+} from '../../utils/noticePermission';
 import { compareBoardsSmart, formatTargetRoomsDisplay } from '../../utils/room';
 
 interface NoticeHistoryListProps {
@@ -33,6 +37,9 @@ interface NoticeHistoryListProps {
   ) => Promise<void>;
 }
 
+const INITIAL_VISIBLE_COUNT = 4;
+const LOAD_MORE_STEP = 5;
+
 export const NoticeHistoryList: React.FC<NoticeHistoryListProps> = ({
   currentUser,
   notices,
@@ -41,14 +48,21 @@ export const NoticeHistoryList: React.FC<NoticeHistoryListProps> = ({
   loading,
   onToggleNotice,
 }) => {
+  const [scopeFilter, setScopeFilter] = useState<'all' | 'mine'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'scheduled' | 'ended'>(
     'all',
   );
   const [searchQuery, setSearchQuery] = useState('');
+  const [visibleCount, setVisibleCount] = useState<number>(INITIAL_VISIBLE_COUNT);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // 필터·검색어 변경 시 표시 개수를 초기값(4개)으로 리셋
+  useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE_COUNT);
+  }, [scopeFilter, statusFilter, searchQuery]);
 
   // 예약 발송 시각이 도래하면 자동으로 [⏰ 예약 대기] -> [🟢 게시 중]으로 전환되도록 10초마다 현재 시각 갱신
   useEffect(() => {
@@ -81,15 +95,29 @@ export const NoticeHistoryList: React.FC<NoticeHistoryListProps> = ({
     return map;
   }, [ackLogs]);
 
+  // 권한 기준 조회 가능 공지 (SUPER: 전체 공지, 부장교사/일반교직원: 본인 작성 공지만)
+  const visibleNotices = useMemo(() => {
+    return notices.filter((n) => canUserViewNotice(n, currentUser));
+  }, [notices, currentUser]);
+
+  // 최고관리자(SUPER)의 [전체 공지 / 내 공지] 전환 필터 적용
+  const scopedNotices = useMemo(() => {
+    if (!isSuperAdmin) return visibleNotices;
+    if (scopeFilter === 'mine') {
+      return visibleNotices.filter((n) => isNoticeAuthor(n, currentUser));
+    }
+    return visibleNotices;
+  }, [visibleNotices, isSuperAdmin, scopeFilter, currentUser]);
+
   const scheduledPendingCount = useMemo(() => {
-    return notices.filter((n) =>
+    return scopedNotices.filter((n) =>
       isNoticeScheduledPending(n.scheduledAt, n.active, n.expiresAt, nowMs),
     ).length;
-  }, [notices, nowMs]);
+  }, [scopedNotices, nowMs]);
 
   const filteredNotices = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return notices.filter((n) => {
+    return scopedNotices.filter((n) => {
       const expired = isNoticeExpired(n.expiresAt, nowMs);
       const isScheduledPending = isNoticeScheduledPending(
         n.scheduledAt,
@@ -117,7 +145,15 @@ export const NoticeHistoryList: React.FC<NoticeHistoryListProps> = ({
       }
       return true;
     });
-  }, [notices, statusFilter, searchQuery, boardMap, nowMs]);
+  }, [scopedNotices, statusFilter, searchQuery, boardMap, nowMs]);
+
+  const displayedNotices = useMemo(() => {
+    return filteredNotices.slice(0, visibleCount);
+  }, [filteredNotices, visibleCount]);
+
+  const remainingCount = Math.max(0, filteredNotices.length - displayedNotices.length);
+  const canCollapse =
+    filteredNotices.length > INITIAL_VISIBLE_COUNT && remainingCount === 0;
 
   const runAction = async (
     noticeId: string,
@@ -139,18 +175,40 @@ export const NoticeHistoryList: React.FC<NoticeHistoryListProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
         <div>
           <h2 className="font-display text-lg font-bold text-slate-900">
-            발송 내역 및 실시간 확인 현황
+            {isSuperAdmin ? '발송 내역 및 실시간 확인 현황' : '내가 발송한 공지 내역'}
           </h2>
           <p className="mt-0.5 text-xs text-slate-500">
             {isSuperAdmin
               ? '각 교실 전자칠판에서 확인 완료를 누른 비율과 미확인 교실을 실시간으로 파악합니다.'
               : isTeacher
-                ? '담당호실 공지 현황을 확인하며 본인이 작성한 공지만 종료·재발송·삭제할 수 있습니다.'
-                : '전체 공지의 확인 현황을 조회하며, 본인이 작성한 공지만 종료·재발송·삭제할 수 있습니다.'}
+                ? '본인이 담당호실로 발송한 공지의 확인 현황을 파악하고 종료·재발송·삭제를 관리합니다.'
+                : '본인이 직접 작성해 발송한 공지의 실시간 확인 현황을 파악하고 종료·재발송·삭제를 관리합니다.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {isSuperAdmin && (
+            <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+              {[
+                { id: 'all', label: '전체 공지' },
+                { id: 'mine', label: '내 공지' },
+              ].map((scope) => (
+                <button
+                  key={scope.id}
+                  type="button"
+                  onClick={() => setScopeFilter(scope.id as 'all' | 'mine')}
+                  className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    scopeFilter === scope.id
+                      ? 'bg-[#14325C] text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {scope.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
             {[
               { id: 'all', label: '전체' },
@@ -187,7 +245,7 @@ export const NoticeHistoryList: React.FC<NoticeHistoryListProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="공지·작성자 검색..."
+              placeholder={isSuperAdmin ? '공지·작성자 검색...' : '내 공지 검색...'}
               className="w-44 rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none"
             />
           </div>
@@ -196,7 +254,7 @@ export const NoticeHistoryList: React.FC<NoticeHistoryListProps> = ({
 
       {/* 리스트 */}
       <div className="mt-4 divide-y divide-slate-100">
-        {loading && notices.length === 0 ? (
+        {loading && visibleNotices.length === 0 ? (
           <div className="space-y-3 py-6">
             {[1, 2, 3].map((i) => (
               <div key={i} className="h-24 animate-pulse rounded-xl bg-slate-100" />
@@ -204,10 +262,14 @@ export const NoticeHistoryList: React.FC<NoticeHistoryListProps> = ({
           </div>
         ) : filteredNotices.length === 0 ? (
           <div className="py-12 text-center text-sm text-slate-500">
-            표시할 발송 공지 내역이 없습니다.
+            {scopedNotices.length === 0 && (!isSuperAdmin || scopeFilter === 'mine')
+              ? '아직 발송한 공지사항이 없습니다. 상단에서 새 공지를 작성해 발송해 보세요.'
+              : searchQuery.trim() || statusFilter !== 'all'
+                ? '검색 또는 필터 조건에 일치하는 공지 내역이 없습니다.'
+                : '표시할 발송 공지 내역이 없습니다.'}
           </div>
         ) : (
-          filteredNotices.map((notice) => {
+          displayedNotices.map((notice) => {
             const expired = isNoticeExpired(notice.expiresAt, nowMs);
             const isScheduledPending = isNoticeScheduledPending(
               notice.scheduledAt,
@@ -516,6 +578,31 @@ export const NoticeHistoryList: React.FC<NoticeHistoryListProps> = ({
           })
         )}
       </div>
+
+      {/* 단계적 더 보기(+5개) / 접기 버튼 */}
+      {filteredNotices.length > INITIAL_VISIBLE_COUNT && (
+        <div className="mt-4 flex items-center justify-center border-t border-slate-100 pt-4">
+          {remainingCount > 0 ? (
+            <button
+              type="button"
+              onClick={() => setVisibleCount((prev) => prev + LOAD_MORE_STEP)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-5 py-2.5 text-xs font-bold text-slate-700 hover:border-sky-300 hover:bg-sky-50 hover:text-sky-700 transition-colors cursor-pointer"
+            >
+              <span>더 보기 (남은 공지 {remainingCount}건)</span>
+              <ChevronDown className="h-4 w-4" />
+            </button>
+          ) : canCollapse ? (
+            <button
+              type="button"
+              onClick={() => setVisibleCount(INITIAL_VISIBLE_COUNT)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-xs font-semibold text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 transition-colors cursor-pointer"
+            >
+              <span>접기 (최근 {INITIAL_VISIBLE_COUNT}개만 보기)</span>
+              <ChevronUp className="h-4 w-4" />
+            </button>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 };
