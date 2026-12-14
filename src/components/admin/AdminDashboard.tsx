@@ -23,10 +23,13 @@ import {
   DEFAULT_SYSTEM_SETTINGS,
   ROLE_LABELS,
   getStoredGasUrl,
+  loadCachedStandbyTheme,
   loadCachedWidgetOrder,
   saveCachedPublicRooms,
+  saveCachedStandbyTheme,
   saveCachedWidgetOrder,
   serializeWidgetOrder,
+  syncServerStandbyTheme,
 } from '../../constants/config';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { useSmartPolling } from '../../hooks/useSmartPolling';
@@ -132,12 +135,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => {
     const cachedOrder = loadCachedWidgetOrder();
+    const cachedTheme = loadCachedStandbyTheme();
     return {
       ...DEFAULT_SYSTEM_SETTINGS,
       widgetOrder: serializeWidgetOrder(cachedOrder),
+      standbyTheme: cachedTheme,
       standbyWidgets: {
         ...DEFAULT_STANDBY_WIDGETS,
         order: cachedOrder,
+        theme: cachedTheme,
       },
     };
   });
@@ -300,6 +306,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         saveCachedWidgetOrder(
           res.systemSettings.widgetOrder ?? res.systemSettings.standbyWidgets?.order,
         );
+        const serverTheme =
+          res.systemSettings.standbyTheme ?? res.systemSettings.standbyWidgets?.theme;
+        if (serverTheme) {
+          syncServerStandbyTheme(serverTheme);
+        }
         setSystemSettings(res.systemSettings);
       }
       setLastSyncAt(formatClockHMS(new Date()));
@@ -695,6 +706,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           res.systemSettings?.standbyWidgets?.order ??
           standbyWidgets.order,
       );
+      const savedTheme =
+        res.systemSettings?.standbyTheme ??
+        res.systemSettings?.standbyWidgets?.theme ??
+        standbyWidgets.theme;
+      if (savedTheme) {
+        saveCachedStandbyTheme(savedTheme);
+        syncServerStandbyTheme(savedTheme);
+      }
       if (res.systemSettings) {
         setSystemSettings(res.systemSettings);
       }

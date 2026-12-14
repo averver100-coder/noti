@@ -6,11 +6,13 @@ import type {
   NoticeTemplate,
   NoticeType,
   PublicRoom,
+  StandbyThemeId,
   StandbyWidgetKey,
   StandbyWidgetSettings,
   SystemSettings,
   UserRole,
 } from '../types';
+import { DEFAULT_STANDBY_THEME, parseStandbyTheme } from './standbyThemes';
 
 /**
  * 전자칠판 스마트 폴링 주기 (20초)
@@ -54,6 +56,8 @@ export const STORAGE_KEYS = {
   PENDING_ACKS_PREFIX: 'alim_on_pending_acks_',
   RELOAD_TOKEN: 'noti_reload_token',
   WIDGET_ORDER: 'noti_widget_order',
+  STANDBY_THEME: 'noti_standby_theme',
+  STANDBY_THEME_SERVER: 'noti_standby_theme_server',
   STANDBY_WIDGETS_OVERRIDE: 'noti_standby_widgets_override',
 } as const;
 
@@ -173,9 +177,65 @@ export function saveCachedWidgetOrder(
   return normalized;
 }
 
+export function loadCachedStandbyTheme(): StandbyThemeId {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.STANDBY_THEME);
+    if (!raw || !raw.trim()) {
+      return DEFAULT_STANDBY_THEME;
+    }
+    return parseStandbyTheme(raw);
+  } catch {
+    return DEFAULT_STANDBY_THEME;
+  }
+}
+
+export function saveCachedStandbyTheme(raw?: string | null): StandbyThemeId {
+  const normalized = parseStandbyTheme(raw);
+  try {
+    if (localStorage.getItem(STORAGE_KEYS.STANDBY_THEME) !== normalized) {
+      localStorage.setItem(STORAGE_KEYS.STANDBY_THEME, normalized);
+    }
+  } catch {
+    // localStorage 접근 불가 환경 예외 무시
+  }
+  return normalized;
+}
+
+/**
+ * 서버 학교 기본 테마가 변경되었을 때만 교실 로컬 테마를 자동 동기화합니다.
+ * 교사가 전자칠판에서 직접 고른 로컬 테마는 다음 폴링에서 유지되며,
+ * 관리자가 새 학교 기본 테마를 저장하면 전 교실이 즉시 새 테마를 반영합니다.
+ */
+export function syncServerStandbyTheme(rawServerTheme?: string | null): StandbyThemeId {
+  const serverTheme = parseStandbyTheme(rawServerTheme);
+  try {
+    const prevServerRaw = localStorage.getItem(STORAGE_KEYS.STANDBY_THEME_SERVER);
+    const localRaw = localStorage.getItem(STORAGE_KEYS.STANDBY_THEME);
+
+    if (prevServerRaw !== serverTheme) {
+      localStorage.setItem(STORAGE_KEYS.STANDBY_THEME_SERVER, serverTheme);
+      // 최초 동기화 시 이미 로컬 선택값이 있었다면 존중하되, 이후 서버 변경은 즉시 전파
+      if (!localRaw || prevServerRaw !== null) {
+        localStorage.setItem(STORAGE_KEYS.STANDBY_THEME, serverTheme);
+        return serverTheme;
+      }
+      return parseStandbyTheme(localRaw);
+    }
+
+    if (localRaw && localRaw.trim()) {
+      return parseStandbyTheme(localRaw);
+    }
+    localStorage.setItem(STORAGE_KEYS.STANDBY_THEME, serverTheme);
+    return serverTheme;
+  } catch {
+    return serverTheme;
+  }
+}
+
 export const DEFAULT_STANDBY_WIDGETS: StandbyWidgetSettings = {
   enabled: true,
   order: [...DEFAULT_WIDGET_ORDER],
+  theme: DEFAULT_STANDBY_THEME,
   weather: {
     enabled: true,
     locationName: '서울특별시',
@@ -230,6 +290,7 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   timetableEnabled: true,
   ttimeApiUrl: DEFAULT_TTIME_API_URL,
   widgetOrder: DEFAULT_WIDGET_ORDER_STRING,
+  standbyTheme: DEFAULT_STANDBY_THEME,
 };
 
 export const BUILT_IN_NOTICE_TEMPLATES: NoticeTemplate[] = [
@@ -729,10 +790,12 @@ export function sanitizeStandbyWidgetSettings(
       : DEFAULT_TTIME_API_URL;
 
   const cleanOrder = parseWidgetOrder(raw.order);
+  const cleanTheme = parseStandbyTheme(raw.theme);
 
   return {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : base.enabled,
     order: cleanOrder,
+    theme: cleanTheme,
     weather: {
       enabled:
         typeof rawWeather.enabled === 'boolean' ? rawWeather.enabled : base.weather.enabled,

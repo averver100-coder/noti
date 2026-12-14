@@ -162,6 +162,8 @@ export interface LogoSliderWidgetConfig {
 
 export type StandbyWidgetKey = 'weather' | 'meal' | 'timetable';
 
+export type StandbyThemeId = 'navy' | 'emerald' | 'black' | 'indigo' | 'charcoal';
+
 export interface TimetableWidgetConfig {
   enabled: boolean;
   apiUrl: string;
@@ -170,6 +172,7 @@ export interface TimetableWidgetConfig {
 export interface StandbyWidgetSettings {
   enabled: boolean;
   order?: StandbyWidgetKey[];
+  theme?: StandbyThemeId;
   weather: WeatherWidgetConfig;
   meal: MealWidgetConfig;
   timetable: TimetableWidgetConfig;
@@ -196,6 +199,7 @@ export interface SystemSettings {
   timetableEnabled?: boolean;
   ttimeApiUrl?: string;
   widgetOrder?: string;
+  standbyTheme?: StandbyThemeId;
 }
 
 export interface AuditLog {

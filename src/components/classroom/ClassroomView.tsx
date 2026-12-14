@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Bell,
+  Check,
   ClipboardList,
   Maximize2,
   Minus,
+  Palette,
   Settings,
   Wifi,
   WifiOff,
@@ -19,13 +21,21 @@ import {
   getFixedRoom,
   getOrCreateDeviceId,
   getStoredGasUrl,
+  loadCachedStandbyTheme,
   loadCachedWidgetOrder,
   parseWidgetOrder,
   sanitizeStandbyWidgetSettings,
+  saveCachedStandbyTheme,
   saveCachedWidgetOrder,
   saveFixedRoom,
   serializeWidgetOrder,
+  syncServerStandbyTheme,
 } from '../../constants/config';
+import {
+  STANDBY_THEMES,
+  STANDBY_THEME_LIST,
+  parseStandbyTheme,
+} from '../../constants/standbyThemes';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { useSmartPolling } from '../../hooks/useSmartPolling';
 import { useWakeLock } from '../../hooks/useWakeLock';
@@ -34,6 +44,7 @@ import type {
   Notice,
   PendingAckItem,
   RoomInfo,
+  StandbyThemeId,
   StandbyWidgetKey,
   SystemSettings,
 } from '../../types';
@@ -149,19 +160,32 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
   const [widgetOrder, setWidgetOrder] = useState<StandbyWidgetKey[]>(() =>
     loadCachedWidgetOrder(),
   );
+  const [activeThemeId, setActiveThemeId] = useState<StandbyThemeId>(() =>
+    loadCachedStandbyTheme(),
+  );
+  const [serverThemeId, setServerThemeId] = useState<StandbyThemeId>(() =>
+    loadCachedStandbyTheme(),
+  );
+  const [isThemeMenuOpen, setIsThemeMenuOpen] = useState(false);
+  const themeMenuRef = useRef<HTMLDivElement | null>(null);
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => {
     const initialOrder = loadCachedWidgetOrder();
+    const initialTheme = loadCachedStandbyTheme();
     return {
       ...DEFAULT_SYSTEM_SETTINGS,
       widgetOrder: serializeWidgetOrder(initialOrder),
+      standbyTheme: initialTheme,
       standbyWidgets: {
         ...DEFAULT_STANDBY_WIDGETS,
         order: initialOrder,
+        theme: initialTheme,
       },
     };
   });
   const [isMiniBarMode, setIsMiniBarMode] = useState(false);
   const [minimizeToast, setMinimizeToast] = useState<string | null>(null);
+
+  const activeTheme = STANDBY_THEMES[activeThemeId];
 
   useWakeLock(systemSettings.keepScreenAwake !== false);
 
@@ -213,6 +237,33 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
         window.clearTimeout(minimizeToastTimerRef.current);
       }
     };
+  }, []);
+
+  // 테마 선택 팝오버 바깥 클릭 / ESC 닫기
+  useEffect(() => {
+    if (!isThemeMenuOpen) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setIsThemeMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsThemeMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isThemeMenuOpen]);
+
+  const handleSelectTheme = useCallback((nextThemeId: StandbyThemeId) => {
+    const normalized = saveCachedStandbyTheme(nextThemeId);
+    setActiveThemeId(normalized);
+    setIsThemeMenuOpen(false);
   }, []);
 
   // 오프라인 동안 쌓인 미전송 확인 로그 재전송
@@ -312,6 +363,17 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
           if (incomingOrderKey !== widgetOrderKeyRef.current) {
             widgetOrderKeyRef.current = incomingOrderKey;
             setWidgetOrder(incomingOrder);
+          }
+
+          const rawServerTheme =
+            res.systemSettings.standbyTheme ?? res.systemSettings.standbyWidgets?.theme;
+          if (rawServerTheme) {
+            const normalizedServerTheme = parseStandbyTheme(rawServerTheme);
+            setServerThemeId((prev) =>
+              prev === normalizedServerTheme ? prev : normalizedServerTheme,
+            );
+            const resolvedTheme = syncServerStandbyTheme(normalizedServerTheme);
+            setActiveThemeId((prev) => (prev === resolvedTheme ? prev : resolvedTheme));
           }
 
           setSystemSettings((prev) =>
@@ -631,6 +693,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
     return {
       ...base,
       order: widgetOrder,
+      theme: activeThemeId,
       weather: {
         ...base.weather,
         enabled:
@@ -663,18 +726,22 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
           DEFAULT_TTIME_API_URL,
       },
     };
-  }, [systemSettings, widgetOrder]);
+  }, [activeThemeId, systemSettings, widgetOrder]);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#0B1120] text-slate-100 overflow-x-hidden">
+    <div
+      className={`min-h-screen flex flex-col overflow-x-hidden transition-colors duration-200 ${activeTheme.pageBg}`}
+    >
       {/* 상단 상태바 (미니 대기 바 모드에서는 공간 절약을 위해 숨김) */}
       {!isMiniBarMode && (
-      <header className="w-full border-b border-slate-800/90 bg-slate-900/90 px-4 sm:px-8 py-3.5 backdrop-blur-md">
+      <header
+        className={`relative z-30 w-full border-b px-4 sm:px-8 py-3.5 backdrop-blur-md transition-colors duration-200 ${activeTheme.headerSurface}`}
+      >
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 sm:gap-4">
           {/* 좌측: 로고 + 현재 호실 뱃지 */}
           <div className="flex items-center gap-3 sm:gap-4 min-w-0">
             <BrandLogo sizeClass="h-10" />
-            <span className="h-5 w-px bg-slate-700 shrink-0" aria-hidden="true" />
+            <span className={`h-5 w-px shrink-0 ${activeTheme.headerDivider}`} aria-hidden="true" />
             <div className="flex items-center gap-2 min-w-0">
               <span className="truncate text-sm sm:text-base font-bold text-white">
                 {roomDisplayTitle}
@@ -684,14 +751,14 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
                 onClick={() => setIsRoomChangeModalOpen(true)}
                 title="고정 교실 변경 (교사 전용 잠금)"
                 aria-label="고정 교실 변경"
-                className="inline-flex items-center justify-center rounded-lg border border-slate-700/70 bg-slate-800/70 p-1.5 text-slate-400 hover:border-amber-400/50 hover:bg-slate-800 hover:text-amber-300 transition-colors shrink-0 cursor-pointer"
+                className={`inline-flex items-center justify-center rounded-lg border p-1.5 transition-colors shrink-0 cursor-pointer ${activeTheme.headerIconButton}`}
               >
                 <Settings className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
 
-          {/* 우측: GAS 연결 상태 + 무음/알림 상태 표시 + 수업 중 화면 내리기 */}
+          {/* 우측: GAS 연결 상태 + 무음/알림 상태 표시 + 테마 전환 + 수업 중 화면 내리기 */}
           <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0 select-none">
             <div className="hidden md:flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0">
               {!isOnline || connectionState === 'error' ? (
@@ -729,21 +796,107 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
             ) : (
               <span
                 className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 ${
-                  soundEnabled ? 'text-slate-400' : 'text-slate-500'
+                  soundEnabled ? activeTheme.cardMutedText : activeTheme.cardSubtleText
                 }`}
               >
                 {soundEnabled ? '🔊 알림음 활성' : '🔇 알림음 꺼짐'}
               </span>
             )}
 
+            {/* 교실 배경 컬러 테마 전환 팝오버 */}
+            <div ref={themeMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsThemeMenuOpen((prev) => !prev)}
+                aria-expanded={isThemeMenuOpen}
+                aria-haspopup="menu"
+                aria-label="배경 테마 변경"
+                title={`현재 테마: ${activeTheme.name}`}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${activeTheme.headerActionButton}`}
+              >
+                <Palette className={`h-3.5 w-3.5 shrink-0 ${activeTheme.headerActionIcon}`} />
+                <span className="hidden sm:inline">테마</span>
+                <span
+                  aria-hidden="true"
+                  className={`h-2.5 w-2.5 rounded-full border border-white/30 shrink-0 ${activeTheme.preview.accentClass}`}
+                />
+              </button>
+
+              {isThemeMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="대기화면 배경 컬러 테마 선택"
+                  className={`absolute right-0 top-full mt-2 w-72 rounded-2xl border p-2.5 shadow-2xl backdrop-blur-xl ${activeTheme.popoverSurface}`}
+                >
+                  <div className="flex items-center justify-between px-2 pb-2 pt-0.5">
+                    <span className="text-xs font-bold text-white">대기화면 배경 테마</span>
+                    <span className={`text-[11px] ${activeTheme.cardMutedText}`}>
+                      {activeTheme.name}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {STANDBY_THEME_LIST.map((option) => {
+                      const isSelected = option.id === activeThemeId;
+                      const isSchoolDefault = option.id === serverThemeId;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isSelected}
+                          onClick={() => handleSelectTheme(option.id)}
+                          className={`flex w-full items-center gap-3 rounded-xl border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                            isSelected ? activeTheme.popoverItemActive : activeTheme.popoverItemIdle
+                          }`}
+                        >
+                          {/* 미니 컬러 스와치 */}
+                          <span
+                            aria-hidden="true"
+                            className={`flex h-9 w-11 shrink-0 flex-col justify-between overflow-hidden rounded-lg border p-1 ${option.preview.canvasClass} ${option.preview.borderClass}`}
+                          >
+                            <span className={`h-1.5 w-5 rounded-xs ${option.preview.accentClass}`} />
+                            <span className="grid grid-cols-3 gap-0.5">
+                              <span className={`h-2.5 rounded-[2px] ${option.preview.cardClass}`} />
+                              <span className={`h-2.5 rounded-[2px] ${option.preview.cardClass}`} />
+                              <span className={`h-2.5 rounded-[2px] ${option.preview.cardClass}`} />
+                            </span>
+                          </span>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-bold text-white">
+                                {option.name}
+                              </span>
+                              {isSchoolDefault && (
+                                <span className={`text-[10px] font-medium whitespace-nowrap ${activeTheme.cardMutedText}`}>
+                                  · 학교 기본
+                                </span>
+                              )}
+                            </div>
+                            <p className={`mt-0.5 truncate text-[11px] ${activeTheme.cardMutedText}`}>
+                              {option.tagline}
+                            </p>
+                          </div>
+
+                          {isSelected && (
+                            <Check className="h-4 w-4 shrink-0 text-white" aria-hidden="true" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => void handleMinimizeScreen()}
               title="수업 중 화면 내리기 (백그라운드 공지·알림음 수신 유지)"
               aria-label="화면 내리기"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/85 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:border-sky-400/60 hover:bg-slate-700 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${activeTheme.headerActionButton}`}
             >
-              <Minus className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+              <Minus className={`h-3.5 w-3.5 shrink-0 ${activeTheme.headerActionIcon}`} />
               <span>화면 내리기</span>
             </button>
           </div>
@@ -754,7 +907,9 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
       {/* 메인 평상시 대기 화면 또는 미니 대기 바 모드 */}
       {isMiniBarMode ? (
         <main className="flex-1 flex items-center justify-center p-2 sm:p-6">
-          <div className="w-full max-w-[404px] rounded-xl border border-slate-700/90 bg-slate-900/95 px-3.5 py-2.5 shadow-2xl flex flex-col gap-2">
+          <div
+            className={`w-full max-w-[404px] rounded-xl border px-3.5 py-2.5 shadow-2xl flex flex-col gap-2 transition-colors duration-200 ${activeTheme.miniBarSurface}`}
+          >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <span
@@ -763,7 +918,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
                       ? 'bg-rose-400'
                       : connectionState === 'unconfigured'
                         ? 'bg-amber-400'
-                        : 'bg-emerald-400 animate-pulse'
+                        : 'bg-emerald-400'
                   }`}
                   aria-hidden="true"
                 />
@@ -771,13 +926,13 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
                   {roomDisplayTitle}
                 </span>
               </div>
-              <span className="font-clock-digital text-sm font-bold text-sky-300 shrink-0">
+              <span className={`font-clock-digital text-sm font-bold shrink-0 ${activeTheme.miniBarClock}`}>
                 {formatClockHMS(now)}
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate text-[11px] font-medium text-slate-400">
+              <span className={`truncate text-[11px] font-medium ${activeTheme.cardMutedText}`}>
                 {systemSettings.examSilentMode
                   ? '🔇 시험기간 무음 · 공지 수신 중'
                   : systemSettings.scheduleAutoSilent && activeClassPeriod
@@ -787,7 +942,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
               <button
                 type="button"
                 onClick={handleRestoreFullScreen}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-sky-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${activeTheme.miniBarRestoreButton}`}
               >
                 <Maximize2 className="h-3.5 w-3.5 shrink-0" />
                 <span>전체화면 복원</span>
@@ -830,19 +985,19 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
               return (
                 <div
                   aria-label={`현재 시각 ${hh}시 ${mm}분 ${ss}초`}
-                  className="font-clock-digital inline-flex items-center justify-center text-[clamp(3.25rem,8.5vw,7rem)] font-bold text-white select-none leading-none"
+                  className={`font-clock-digital inline-flex items-center justify-center text-[clamp(3.25rem,8.5vw,7rem)] font-bold select-none leading-none ${activeTheme.clockText}`}
                 >
                   <span>{hh}</span>
                   <span
                     aria-hidden="true"
-                    className="mx-[0.06em] -translate-y-[0.07em] text-slate-300/85 font-semibold"
+                    className={`mx-[0.06em] -translate-y-[0.07em] font-semibold ${activeTheme.clockColon}`}
                   >
                     :
                   </span>
                   <span>{mm}</span>
                   <span
                     aria-hidden="true"
-                    className="mx-[0.06em] -translate-y-[0.07em] text-slate-300/85 font-semibold"
+                    className={`mx-[0.06em] -translate-y-[0.07em] font-semibold ${activeTheme.clockColon}`}
                   >
                     :
                   </span>
@@ -851,13 +1006,14 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
               );
             })()}
 
-            <p className="mt-3 font-display text-lg sm:text-2xl font-semibold text-slate-300 [text-wrap:balance]">
+            <p className={`mt-3 font-display text-lg sm:text-2xl font-semibold [text-wrap:balance] ${activeTheme.dateText}`}>
               {formatKoreanDateFull(now)}
             </p>
 
             {/* 중앙 초대형 시계 & 날짜 + 위젯 영역 */}
             <StandbyWidgetsSection
               settings={effectiveStandbyWidgets}
+              theme={activeTheme}
               gasUrl={gasUrl}
               roomCode={roomCode}
               roomName={formattedRoomLabel}
@@ -882,19 +1038,23 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
         {/* 하단 오늘의 일반 안내 티커 */}
         <section aria-label="오늘의 안내 요약" className="mt-6">
           {tickerNotices.length > 0 ? (
-            <div className="flex items-center gap-4 overflow-hidden rounded-xl border border-slate-800 bg-slate-900/80 px-4 py-3">
-              <div className="flex items-center gap-2 border-r border-slate-700 pr-4 text-xs font-bold text-emerald-400 whitespace-nowrap shrink-0">
+            <div
+              className={`flex items-center gap-4 overflow-hidden rounded-xl border px-4 py-3 transition-colors duration-200 ${activeTheme.tickerSurface}`}
+            >
+              <div
+                className={`flex items-center gap-2 border-r pr-4 text-xs font-bold text-emerald-400 whitespace-nowrap shrink-0 ${activeTheme.tickerDivider}`}
+              >
                 <Bell className="h-4 w-4" />
                 오늘의 안내 ({tickerNotices.length})
               </div>
               <div className="relative flex-1 overflow-hidden">
-                <div className="animate-marquee flex items-center gap-12 text-sm text-slate-300 whitespace-nowrap">
+                <div className={`animate-marquee flex items-center gap-12 text-sm whitespace-nowrap ${activeTheme.cardSecondaryText}`}>
                   {[...tickerNotices, ...tickerNotices].map((item, idx) => (
                     <span key={`${item.id}-${idx}`} className="inline-flex items-center gap-2.5">
-                      <span className="font-semibold text-sky-300">[{item.type}]</span>
+                      <span className={`font-semibold ${activeTheme.tickerTypeText}`}>[{item.type}]</span>
                       <span className="font-semibold text-white">{item.title}</span>
-                      <span className="text-slate-400">— {item.content.replace(/\n+/g, ' ')}</span>
-                      <span className="text-xs font-mono-tabular text-slate-500">
+                      <span className={activeTheme.cardMutedText}>— {item.content.replace(/\n+/g, ' ')}</span>
+                      <span className={`text-xs font-mono-tabular ${activeTheme.cardSubtleText}`}>
                         ({formatShortDateTime(item.createdAt)})
                       </span>
                     </span>
@@ -902,18 +1062,20 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
                 </div>
               </div>
               {lastSyncAt && (
-                <span className="text-xs text-slate-500/60 font-mono-tabular whitespace-nowrap shrink-0 select-none">
+                <span className={`text-xs opacity-70 font-mono-tabular whitespace-nowrap shrink-0 select-none ${activeTheme.cardSubtleText}`}>
                   {isSyncing ? '동기화 중...' : `최근 확인 ${lastSyncAt}`}
                 </span>
               )}
             </div>
           ) : (
-            <div className="flex flex-wrap items-center justify-center sm:justify-between gap-2 rounded-xl border border-slate-800/60 bg-slate-900/40 px-4 py-3 text-xs text-slate-500">
+            <div
+              className={`flex flex-wrap items-center justify-center sm:justify-between gap-2 rounded-xl border px-4 py-3 text-xs transition-colors duration-200 ${activeTheme.tickerEmptySurface}`}
+            >
               <span className="hidden sm:inline-block sm:min-w-[8rem]" aria-hidden="true" />
               <span className="text-center break-keep">
                 오늘 등록된 일반 안내사항이 없습니다. 새 공지가 발송되면 즉시 전체 화면으로 안내됩니다.
               </span>
-              <span className="sm:min-w-[8rem] text-right text-xs text-slate-500/60 font-mono-tabular whitespace-nowrap shrink-0 select-none">
+              <span className="sm:min-w-[8rem] text-right text-xs opacity-70 font-mono-tabular whitespace-nowrap shrink-0 select-none">
                 {lastSyncAt ? (isSyncing ? '동기화 중...' : `최근 확인 ${lastSyncAt}`) : ''}
               </span>
             </div>
@@ -922,25 +1084,25 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
       </main>
       )}
 
-      {!isMiniBarMode && <Footer variant="dark" />}
+      {!isMiniBarMode && <Footer variant="dark" surfaceClassName={activeTheme.footerSurface} />}
 
       {/* 수업 중 화면 내리기 / 백그라운드 수신 안내 토스트 */}
       {minimizeToast && (
         <div
           role="status"
-          className={`fixed z-50 flex items-start gap-2.5 rounded-xl border border-sky-400/50 bg-slate-900/95 px-3.5 py-2.5 text-xs font-semibold text-sky-100 shadow-2xl backdrop-blur-md ${
+          className={`fixed z-50 flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-semibold shadow-2xl backdrop-blur-md ${activeTheme.toastSurface} ${
             isMiniBarMode
               ? 'top-2 left-2 right-2 mx-auto max-w-md'
               : 'bottom-5 right-5 max-w-md'
           }`}
         >
-          <Bell className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+          <Bell className={`mt-0.5 h-4 w-4 shrink-0 ${activeTheme.toastIcon}`} />
           <p className="flex-1 leading-relaxed break-keep">{minimizeToast}</p>
           <button
             type="button"
             onClick={() => setMinimizeToast(null)}
             aria-label="안내 닫기"
-            className="rounded-md p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white shrink-0 cursor-pointer"
+            className="rounded-md p-0.5 text-white/60 hover:bg-white/10 hover:text-white shrink-0 cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>

@@ -51,10 +51,14 @@ const DEFAULT_TTIME_API_URL_ = 'https://ttime.srider.kr/api/public/timetable';
 // 기본 대기 화면 위젯 카드 표시 순서 (좌 -> 중 -> 우)
 const DEFAULT_WIDGET_ORDER_ = 'weather,meal,timetable';
 
+// 기본 교실 대기 화면 배경 컬러 테마 (navy | emerald | black | indigo | charcoal)
+const DEFAULT_STANDBY_THEME_ = 'navy';
+
 // 기본 대기 화면 중앙 위젯 설정 (날씨 · 학교 급식 · 학급 시간표 · 학교 로고 슬라이더)
 const DEFAULT_STANDBY_WIDGETS_ = {
   enabled: true,
   order: ['weather', 'meal', 'timetable'],
+  theme: DEFAULT_STANDBY_THEME_,
   weather: {
     enabled: true,
     locationName: '서울특별시',
@@ -277,7 +281,8 @@ function ensureSystemSettingsSheet_(ss) {
     ['widgetMealEnabled', 'TRUE', '대기 화면 급식 위젯 표시 여부'],
     ['timetableEnabled', 'TRUE', '대기 화면 학급 시간표 위젯 표시 여부'],
     ['ttimeApiUrl', DEFAULT_TTIME_API_URL_, '쌤타임(ttime.srider.kr) 공개 시간표 API 기본 URL'],
-    ['widgetOrder', DEFAULT_WIDGET_ORDER_, '대기 화면 위젯 카드 표시 순서 (weather,meal,timetable)']
+    ['widgetOrder', DEFAULT_WIDGET_ORDER_, '대기 화면 위젯 카드 표시 순서 (weather,meal,timetable)'],
+    ['standbyTheme', DEFAULT_STANDBY_THEME_, '교실 대기 화면 배경 컬러 테마 (navy, emerald, black, indigo, charcoal)']
   ];
 
   const rowsToAppend = [];
@@ -379,6 +384,20 @@ function sanitizeWidgetOrder_(raw) {
   return result.join(',');
 }
 
+function sanitizeStandbyTheme_(raw) {
+  const clean = normalizeText_(raw).toLowerCase();
+  if (
+    clean === 'navy' ||
+    clean === 'emerald' ||
+    clean === 'black' ||
+    clean === 'indigo' ||
+    clean === 'charcoal'
+  ) {
+    return clean;
+  }
+  return DEFAULT_STANDBY_THEME_;
+}
+
 function sanitizeStandbyWidgets_(raw) {
   let obj = raw;
   if (typeof raw === 'string') {
@@ -427,6 +446,7 @@ function sanitizeStandbyWidgets_(raw) {
   return {
     enabled: obj.enabled !== undefined ? Boolean(obj.enabled) : base.enabled,
     order: sanitizeWidgetOrder_(obj.order).split(','),
+    theme: sanitizeStandbyTheme_(obj.theme),
     weather: {
       enabled: w.enabled !== undefined ? Boolean(w.enabled) : base.weather.enabled,
       locationName: normalizeText_(w.locationName) || base.weather.locationName,
@@ -499,6 +519,8 @@ function readSystemSettings_(ss) {
   const ttimeApiUrl = normalizeText_(map.ttimeApiUrl) || standbyWidgets.timetable.apiUrl || DEFAULT_TTIME_API_URL_;
   const rawWidgetOrder = normalizeText_(map.widgetOrder);
   const widgetOrder = sanitizeWidgetOrder_(rawWidgetOrder || standbyWidgets.order);
+  const rawStandbyTheme = normalizeText_(map.standbyTheme);
+  const standbyTheme = sanitizeStandbyTheme_(rawStandbyTheme || standbyWidgets.theme);
 
   standbyWidgets.weather.enabled = widgetWeatherEnabled;
   standbyWidgets.meal.enabled = widgetMealEnabled;
@@ -509,6 +531,7 @@ function readSystemSettings_(ss) {
   standbyWidgets.timetable.enabled = timetableEnabled;
   standbyWidgets.timetable.apiUrl = ttimeApiUrl;
   standbyWidgets.order = widgetOrder.split(',');
+  standbyWidgets.theme = standbyTheme;
 
   const result = {};
   Object.keys(map).forEach(function (k) {
@@ -534,6 +557,7 @@ function readSystemSettings_(ss) {
   result.timetableEnabled = timetableEnabled;
   result.ttimeApiUrl = ttimeApiUrl;
   result.widgetOrder = widgetOrder;
+  result.standbyTheme = standbyTheme;
 
   return result;
 }
@@ -569,7 +593,8 @@ function upsertSystemSettings_(ss, patch) {
     widgetMealEnabled: '대기 화면 급식 위젯 표시 여부',
     timetableEnabled: '대기 화면 학급 시간표 위젯 표시 여부',
     ttimeApiUrl: '쌤타임(ttime.srider.kr) 공개 시간표 API 기본 URL',
-    widgetOrder: '대기 화면 위젯 카드 표시 순서 (weather,meal,timetable)'
+    widgetOrder: '대기 화면 위젯 카드 표시 순서 (weather,meal,timetable)',
+    standbyTheme: '교실 대기 화면 배경 컬러 테마 (navy, emerald, black, indigo, charcoal)'
   };
 
   Object.keys(patch).forEach(function (key) {
@@ -3410,6 +3435,9 @@ function doPost(e) {
       const widgetOrder = sanitizeWidgetOrder_(
         payload.widgetOrder !== undefined ? payload.widgetOrder : cleanedWidgets.order
       );
+      const standbyTheme = sanitizeStandbyTheme_(
+        payload.standbyTheme !== undefined ? payload.standbyTheme : cleanedWidgets.theme
+      );
 
       cleanedWidgets.weather.enabled = widgetWeatherEnabled;
       cleanedWidgets.meal.enabled = widgetMealEnabled;
@@ -3420,6 +3448,7 @@ function doPost(e) {
       cleanedWidgets.timetable.enabled = timetableEnabled;
       cleanedWidgets.timetable.apiUrl = nextTtimeApiUrl;
       cleanedWidgets.order = widgetOrder.split(',');
+      cleanedWidgets.theme = standbyTheme;
 
       if (JSON.stringify(cleanedWidgets).length > 48000) {
         return jsonOutput_({ ok: false, error: '위젯 설정 데이터가 Google 시트 저장 한도를 초과했습니다.' });
@@ -3436,7 +3465,8 @@ function doPost(e) {
         widgetMealEnabled: widgetMealEnabled,
         timetableEnabled: timetableEnabled,
         ttimeApiUrl: nextTtimeApiUrl,
-        widgetOrder: widgetOrder
+        widgetOrder: widgetOrder,
+        standbyTheme: standbyTheme
       };
 
       const extraKeys = Object.keys(payload);
@@ -3454,7 +3484,8 @@ function doPost(e) {
           k.indexOf('neis') === 0 ||
           k.indexOf('widget') === 0 ||
           k.indexOf('timetable') === 0 ||
-          k.indexOf('ttime') === 0
+          k.indexOf('ttime') === 0 ||
+          k.indexOf('standby') === 0
         ) {
           patch[k] = payload[k];
         }
@@ -3468,9 +3499,10 @@ function doPost(e) {
         actor,
         '위젯급식설정변경',
         '-',
-        '대기 화면 위젯·급식·시간표 설정 변경',
+        '대기 화면 위젯·급식·시간표·테마 설정 변경',
         'ALL',
         '전체표시: ' + (cleanedWidgets.enabled ? 'ON' : 'OFF') +
+          ' · 테마: ' + standbyTheme +
           ' · 순서: ' + widgetOrder +
           ' · 날씨: ' + (widgetWeatherEnabled ? cleanedWidgets.weather.locationName : 'OFF') +
           ' · 급식: ' + (widgetMealEnabled ? (nextSchoolName || nextSchoolCode || '연동대기') : 'OFF') +

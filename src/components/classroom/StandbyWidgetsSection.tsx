@@ -15,6 +15,10 @@ import {
   DEFAULT_TTIME_API_URL,
   parseWidgetOrder,
 } from '../../constants/config';
+import {
+  type StandbyThemeTokens,
+  getStandbyThemeTokens,
+} from '../../constants/standbyThemes';
 import type { ClassPeriod, StandbyWidgetKey, StandbyWidgetSettings } from '../../types';
 import {
   type MealCourse,
@@ -35,6 +39,7 @@ import { parseHHMMToMinutes } from '../../utils/schedule';
 
 interface StandbyWidgetsSectionProps {
   settings: StandbyWidgetSettings;
+  theme?: StandbyThemeTokens;
   gasUrl?: string;
   roomCode?: string;
   roomName?: string;
@@ -90,7 +95,8 @@ function getKstMinutesOfDay(): number {
 
 const WeatherWidgetCard: React.FC<{
   config: StandbyWidgetSettings['weather'];
-}> = ({ config }) => {
+  theme: StandbyThemeTokens;
+}> = ({ config, theme }) => {
   const [data, setData] = useState<WeatherData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -117,24 +123,26 @@ const WeatherWidgetCard: React.FC<{
   }, [loadWeather]);
 
   return (
-    <article className="flex flex-col justify-between rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 sm:p-6 text-left select-none">
+    <article
+      className={`flex flex-col justify-between rounded-2xl border p-5 sm:p-6 text-left select-none transition-colors duration-200 ${theme.cardSurface}`}
+    >
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-400 min-w-0">
-          <span className="font-semibold text-sky-300 whitespace-nowrap">현재 날씨</span>
+        <div className={`flex items-center gap-2 text-xs sm:text-sm font-medium min-w-0 ${theme.cardMutedText}`}>
+          <span className={`font-semibold whitespace-nowrap ${theme.weatherTitle}`}>현재 날씨</span>
           <span aria-hidden="true">·</span>
-          <span className="truncate text-slate-300">{config.locationName}</span>
+          <span className={`truncate ${theme.cardSecondaryText}`}>{config.locationName}</span>
         </div>
       </div>
 
       <div className="my-4">
         {loading && !data ? (
           <div className="space-y-2.5 py-2" aria-busy="true">
-            <div className="h-9 w-28 rounded-lg bg-slate-800/80" />
-            <div className="h-4 w-40 rounded bg-slate-800/60" />
+            <div className={`h-9 w-28 rounded-lg ${theme.cardSkeleton}`} />
+            <div className={`h-4 w-40 rounded ${theme.cardSkeletonSoft}`} />
           </div>
         ) : error && !data ? (
           <div className="py-2">
-            <p className="text-xs text-slate-400">{error}</p>
+            <p className={`text-xs ${theme.cardMutedText}`}>{error}</p>
           </div>
         ) : data ? (
           <div className="flex items-center gap-4 min-w-0">
@@ -144,11 +152,11 @@ const WeatherWidgetCard: React.FC<{
                 <span className="font-mono-tabular text-3xl sm:text-4xl font-bold tracking-tight text-white">
                   {data.temperature}°
                 </span>
-                <span className="text-sm sm:text-base font-semibold text-slate-200 whitespace-nowrap">
+                <span className="text-sm sm:text-base font-semibold text-white/90 whitespace-nowrap">
                   {data.conditionLabel}
                 </span>
               </div>
-              <p className="mt-1 text-xs sm:text-sm text-slate-400 font-mono-tabular">
+              <p className={`mt-1 text-xs sm:text-sm font-mono-tabular ${theme.cardMutedText}`}>
                 체감 {data.apparentTemperature}° · 바람 {data.windSpeed}m/s
               </p>
             </div>
@@ -156,7 +164,9 @@ const WeatherWidgetCard: React.FC<{
         ) : null}
       </div>
 
-      <div className="flex items-center border-t border-slate-800/80 pt-3 text-xs text-slate-400 font-mono-tabular">
+      <div
+        className={`flex items-center border-t pt-3 text-xs font-mono-tabular ${theme.cardDivider} ${theme.cardMutedText}`}
+      >
         {data && data.pm10 !== null && data.pm10Grade ? (
           <span>
             미세먼지{' '}
@@ -231,8 +241,9 @@ function formatMealCaloriesLabel(rawCalories?: string): string {
 
 const MealWidgetCard: React.FC<{
   config: StandbyWidgetSettings['meal'];
+  theme: StandbyThemeTokens;
   gasUrl?: string;
-}> = ({ config, gasUrl }) => {
+}> = ({ config, theme, gasUrl }) => {
   const [{ ymd, dateLabel }, setTodayInfo] = useState(() => getTodayKstYmd());
   const [neisCourses, setNeisCourses] = useState<MealCourse[]>([]);
   const [loading, setLoading] = useState(false);
@@ -348,20 +359,22 @@ const MealWidgetCard: React.FC<{
     Boolean(config.customDinnerMenu?.trim());
 
   return (
-    <article className="flex flex-col justify-between rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 sm:p-6 text-left select-none">
+    <article
+      className={`flex flex-col justify-between rounded-2xl border p-5 sm:p-6 text-left select-none transition-colors duration-200 ${theme.cardSurface}`}
+    >
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-400 min-w-0">
-          <span className="font-semibold text-emerald-300 whitespace-nowrap">학교 급식</span>
+        <div className={`flex items-center gap-2 text-xs sm:text-sm font-medium min-w-0 ${theme.cardMutedText}`}>
+          <span className={`font-semibold whitespace-nowrap ${theme.mealTitle}`}>학교 급식</span>
           {config.schoolName && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="truncate text-slate-300">{config.schoolName}</span>
+              <span className={`truncate ${theme.cardSecondaryText}`}>{config.schoolName}</span>
             </>
           )}
         </div>
         {activeCourse && displayDishes.length > 0 && (
           <div className="flex items-center gap-2 shrink-0">
-            <span className="text-xs font-semibold text-emerald-300/90 whitespace-nowrap">
+            <span className={`text-xs font-semibold whitespace-nowrap ${theme.mealTypeText}`}>
               {activeCourse.mealType}
             </span>
             {caloriesLabel && (
@@ -377,25 +390,25 @@ const MealWidgetCard: React.FC<{
       <div className="my-3.5 flex-1 flex flex-col justify-center">
         {!isConfigured ? (
           <div className="py-1 space-y-1.5">
-            <div className="flex items-center gap-2 text-slate-300">
+            <div className={`flex items-center gap-2 ${theme.cardSecondaryText}`}>
               <Utensils className="h-4 w-4 text-emerald-300 shrink-0" />
               <p className="text-xs sm:text-sm font-semibold">등록된 학교 급식 정보가 없습니다</p>
             </div>
-            <p className="text-xs text-slate-400 leading-relaxed break-keep">
+            <p className={`text-xs leading-relaxed break-keep ${theme.cardMutedText}`}>
               관리자 화면에서 학교 식단을 설정하면 모든 교실에 오늘의 급식이 자동으로 표시됩니다.
             </p>
           </div>
         ) : loading && !activeCourse ? (
           <div className="space-y-1.5 py-1" aria-busy="true">
-            <div className="h-8 rounded-lg bg-slate-800/75" />
-            <div className="h-8 rounded-lg bg-slate-800/70" />
-            <div className="h-8 rounded-lg bg-slate-800/65" />
-            <div className="h-8 rounded-lg bg-slate-800/60" />
-            <div className="h-8 rounded-lg bg-slate-800/55" />
+            <div className={`h-8 rounded-lg ${theme.cardSkeleton}`} />
+            <div className={`h-8 rounded-lg ${theme.cardSkeleton}`} />
+            <div className={`h-8 rounded-lg ${theme.cardSkeletonSoft}`} />
+            <div className={`h-8 rounded-lg ${theme.cardSkeletonSoft}`} />
+            <div className={`h-8 rounded-lg ${theme.cardSkeletonSoft}`} />
           </div>
         ) : error && !activeCourse ? (
           <div className="py-2">
-            <p className="text-xs text-slate-400">{error}</p>
+            <p className={`text-xs ${theme.cardMutedText}`}>{error}</p>
           </div>
         ) : activeCourse && displayDishes.length > 0 ? (
           <ul className={isDenseList ? 'space-y-1' : 'space-y-1.5'}>
@@ -404,15 +417,17 @@ const MealWidgetCard: React.FC<{
               return (
                 <li
                   key={`${dish}-${idx}`}
-                  className={`flex items-center justify-between gap-2 rounded-lg border border-slate-700/60 bg-slate-800/60 px-2.5 ${
+                  className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 transition-colors duration-200 ${theme.mealSlotSurface} ${
                     isDenseList ? 'py-1' : 'py-1.5'
                   }`}
                 >
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-emerald-500/15 font-mono-tabular text-[11px] font-bold text-emerald-300">
+                    <span
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md font-mono-tabular text-[11px] font-bold ${theme.mealIndexBadge}`}
+                    >
                       {idx + 1}
                     </span>
-                    <span className="min-w-0 truncate text-xs sm:text-sm font-semibold text-slate-100">
+                    <span className="min-w-0 truncate text-xs sm:text-sm font-semibold text-white/95">
                       {dish}
                     </span>
                   </div>
@@ -427,10 +442,10 @@ const MealWidgetCard: React.FC<{
           </ul>
         ) : (
           <div className="py-1 space-y-1">
-            <p className="text-xs sm:text-sm font-medium text-slate-300">
+            <p className={`text-xs sm:text-sm font-medium ${theme.cardSecondaryText}`}>
               {dateLabel} 등록된 급식 식단이 없습니다.
             </p>
-            <p className="text-xs text-slate-500">
+            <p className={`text-xs ${theme.cardSubtleText}`}>
               주말·휴업일이거나 식단 미등록 일자입니다.
             </p>
           </div>
@@ -438,9 +453,11 @@ const MealWidgetCard: React.FC<{
       </div>
 
       {activeCourse && displayDishes.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-xs text-slate-400 font-mono-tabular">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 pt-2 text-xs font-mono-tabular ${theme.cardMutedText}`}
+        >
           <span>총 {displayDishes.length}가지 메뉴 · 영양균형 식단</span>
-          <span className="font-sans text-[11px] text-slate-500 whitespace-nowrap">
+          <span className={`font-sans text-[11px] whitespace-nowrap ${theme.cardSubtleText}`}>
             알레르기 유발 식품 주의
           </span>
         </div>
@@ -505,10 +522,11 @@ function resolvePeriodHighlight(
 
 const TimetableWidgetCard: React.FC<{
   config: StandbyWidgetSettings['timetable'];
+  theme: StandbyThemeTokens;
   roomCode?: string;
   roomName?: string;
   classPeriods?: ClassPeriod[];
-}> = ({ config, roomCode, roomName, classPeriods }) => {
+}> = ({ config, theme, roomCode, roomName, classPeriods }) => {
   const [todayYmd, setTodayYmd] = useState(() => getTodayKstYmd().ymd);
   const [todayWeekday, setTodayWeekday] = useState(() => getTodayKstWeekdayInfo());
   const [kstMinutes, setKstMinutes] = useState(() => getKstMinutesOfDay());
@@ -578,18 +596,20 @@ const TimetableWidgetCard: React.FC<{
     todayWeekday.isWeekend || !cleanRoomCode || (!loading && !error && periods.length === 0);
 
   return (
-    <article className="flex flex-col justify-between rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 sm:p-6 text-left select-none">
+    <article
+      className={`flex flex-col justify-between rounded-2xl border p-5 sm:p-6 text-left select-none transition-colors duration-200 ${theme.cardSurface}`}
+    >
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-400 min-w-0">
-          <span className="font-semibold text-amber-300 whitespace-nowrap">오늘의 시간표</span>
+        <div className={`flex items-center gap-2 text-xs sm:text-sm font-medium min-w-0 ${theme.cardMutedText}`}>
+          <span className={`font-semibold whitespace-nowrap ${theme.timetableTitle}`}>오늘의 시간표</span>
           {formattedClassTitle && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="truncate text-slate-300">{formattedClassTitle}</span>
+              <span className={`truncate ${theme.cardSecondaryText}`}>{formattedClassTitle}</span>
             </>
           )}
         </div>
-        <span className="text-xs font-semibold text-amber-300/90 whitespace-nowrap shrink-0">
+        <span className={`text-xs font-semibold whitespace-nowrap shrink-0 ${theme.timetableDayText}`}>
           {todayWeekday.koFull}
         </span>
       </div>
@@ -597,20 +617,20 @@ const TimetableWidgetCard: React.FC<{
       <div className="my-3.5 flex-1 flex flex-col justify-center">
         {showEmptyRegularMessage ? (
           <div className="py-3">
-            <p className="text-xs sm:text-sm font-medium text-slate-300 break-keep">
+            <p className={`text-xs sm:text-sm font-medium break-keep ${theme.cardSecondaryText}`}>
               오늘은 등록된 정규 수업 시간표가 없습니다.
             </p>
           </div>
         ) : loading && periods.length === 0 ? (
           <div className="space-y-2 py-1" aria-busy="true">
-            <div className="h-5 rounded bg-slate-800/80" />
-            <div className="h-5 rounded bg-slate-800/75" />
-            <div className="h-5 rounded bg-slate-800/65" />
-            <div className="h-5 rounded bg-slate-800/60" />
+            <div className={`h-5 rounded ${theme.cardSkeleton}`} />
+            <div className={`h-5 rounded ${theme.cardSkeleton}`} />
+            <div className={`h-5 rounded ${theme.cardSkeletonSoft}`} />
+            <div className={`h-5 rounded ${theme.cardSkeletonSoft}`} />
           </div>
         ) : error && periods.length === 0 ? (
           <div className="py-2">
-            <p className="text-xs text-slate-400 break-keep">{error}</p>
+            <p className={`text-xs break-keep ${theme.cardMutedText}`}>{error}</p>
           </div>
         ) : (
           <ul className="space-y-1">
@@ -623,36 +643,36 @@ const TimetableWidgetCard: React.FC<{
                   key={item.period}
                   className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1 transition-colors ${
                     isHighlighted
-                      ? 'border border-amber-400/75 bg-amber-400/12'
+                      ? `border ${theme.timetableActiveRow}`
                       : 'border border-transparent'
                   }`}
                 >
                   <div className="flex items-center gap-2 min-w-0 flex-1 text-xs sm:text-sm">
                     <span
                       className={`font-mono-tabular font-bold whitespace-nowrap shrink-0 ${
-                        isHighlighted ? 'text-amber-300' : 'text-slate-400'
+                        isHighlighted ? 'text-amber-300' : theme.cardMutedText
                       }`}
                     >
                       {item.period}교시
                     </span>
-                    <span className="text-slate-700 shrink-0" aria-hidden="true">
+                    <span className={`shrink-0 ${theme.timetablePipe}`} aria-hidden="true">
                       |
                     </span>
                     <span
                       className={`min-w-0 truncate font-semibold ${
-                        isHighlighted ? 'text-white' : 'text-slate-100'
+                        isHighlighted ? 'text-white' : 'text-white/95'
                       }`}
                     >
                       {item.subject}
                     </span>
                     {teacherLabel && (
                       <>
-                        <span className="text-slate-700 shrink-0" aria-hidden="true">
+                        <span className={`shrink-0 ${theme.timetablePipe}`} aria-hidden="true">
                           |
                         </span>
                         <span
                           className={`text-xs whitespace-nowrap shrink-0 ${
-                            isHighlighted ? 'text-amber-100/90 font-medium' : 'text-slate-400'
+                            isHighlighted ? 'text-amber-100/90 font-medium' : theme.cardMutedText
                           }`}
                         >
                           {teacherLabel}
@@ -661,7 +681,9 @@ const TimetableWidgetCard: React.FC<{
                     )}
                   </div>
                   {isHighlighted && (
-                    <span className="shrink-0 rounded-md border border-amber-400/80 bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 whitespace-nowrap">
+                    <span
+                      className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap ${theme.timetableActiveBadge}`}
+                    >
                       {isCurrent ? '진행 중' : '다음 교시'}
                     </span>
                   )}
@@ -673,7 +695,9 @@ const TimetableWidgetCard: React.FC<{
       </div>
 
       {!showEmptyRegularMessage && periods.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs text-slate-400 font-mono-tabular">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs font-mono-tabular ${theme.cardDivider} ${theme.cardMutedText}`}
+        >
           <span>
             {todayWeekday.koFull} · 총 {periods.length}교시
           </span>
@@ -690,11 +714,13 @@ const TimetableWidgetCard: React.FC<{
 
 export const StandbyWidgetsSection: React.FC<StandbyWidgetsSectionProps> = ({
   settings,
+  theme: themeProp,
   gasUrl,
   roomCode,
   roomName,
   classPeriods,
 }) => {
+  const theme = themeProp || getStandbyThemeTokens(settings.theme);
   const orderedKeys = parseWidgetOrder(settings.order);
   const activeOrderedKeys = orderedKeys.filter((key) => {
     if (key === 'weather') return Boolean(settings.weather.enabled);
@@ -717,15 +743,16 @@ export const StandbyWidgetsSection: React.FC<StandbyWidgetsSectionProps> = ({
 
   const renderCard = (key: StandbyWidgetKey) => {
     if (key === 'weather') {
-      return <WeatherWidgetCard key="weather" config={settings.weather} />;
+      return <WeatherWidgetCard key="weather" config={settings.weather} theme={theme} />;
     }
     if (key === 'meal') {
-      return <MealWidgetCard key="meal" config={settings.meal} gasUrl={gasUrl} />;
+      return <MealWidgetCard key="meal" config={settings.meal} theme={theme} gasUrl={gasUrl} />;
     }
     return (
       <TimetableWidgetCard
         key="timetable"
         config={settings.timetable}
+        theme={theme}
         roomCode={roomCode}
         roomName={roomName}
         classPeriods={classPeriods}

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   CalendarDays,
+  Check,
   CheckCircle2,
   CloudSun,
   FlaskConical,
@@ -11,6 +12,7 @@ import {
   Link2,
   Loader2,
   Monitor,
+  Palette,
   RotateCcw,
   Save,
   Utensils,
@@ -24,11 +26,20 @@ import {
   serializeWidgetOrder,
 } from '../../constants/config';
 import {
+  STANDBY_THEME_LIST,
+  parseStandbyTheme,
+} from '../../constants/standbyThemes';
+import {
   type TimetablePeriodItem,
   fetchTtimeTimetable,
   formatTeacherHonorific,
 } from '../../services/widgetData';
-import type { StandbyWidgetKey, StandbyWidgetSettings, SystemSettings } from '../../types';
+import type {
+  StandbyThemeId,
+  StandbyWidgetKey,
+  StandbyWidgetSettings,
+  SystemSettings,
+} from '../../types';
 import { StandbyWidgetEditorForm } from '../common/StandbyWidgetEditorForm';
 
 interface StandbyWidgetSettingsCardProps {
@@ -49,9 +60,11 @@ interface TtimeTestResultState {
 function mergeSettingsWithSystemKeys(settings: SystemSettings): StandbyWidgetSettings {
   const sanitized = sanitizeStandbyWidgetSettings(settings.standbyWidgets);
   const resolvedOrder = parseWidgetOrder(settings.widgetOrder ?? sanitized.order);
+  const resolvedTheme = parseStandbyTheme(settings.standbyTheme ?? sanitized.theme);
   return {
     ...sanitized,
     order: resolvedOrder,
+    theme: resolvedTheme,
     weather: {
       ...sanitized.weather,
       enabled:
@@ -691,6 +704,81 @@ export const StandbyWidgetSettingsCard: React.FC<StandbyWidgetSettingsCardProps>
               </div>
             );
           })()}
+
+          {/* 교실 대기화면 배경 컬러 테마 선택 */}
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/75 p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#14325C] text-white">
+                  <Palette className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-xs sm:text-sm font-bold text-slate-900">
+                    교실 대기화면 배경 컬러 테마
+                  </h4>
+                  <p className="mt-0.5 text-[11px] text-slate-500 leading-relaxed break-keep">
+                    학교 분위기에 맞는 다크 컬러 테마를 선택하면 전 교실 전자칠판의 기본 배경 테마로 일괄 적용됩니다.
+                  </p>
+                </div>
+              </div>
+              <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap shrink-0">
+                선택됨: {STANDBY_THEME_LIST.find((t) => t.id === parseStandbyTheme(draft.theme))?.name}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              {STANDBY_THEME_LIST.map((option) => {
+                const selectedThemeId: StandbyThemeId = parseStandbyTheme(draft.theme);
+                const isSelected = option.id === selectedThemeId;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    disabled={disabled || saving}
+                    aria-pressed={isSelected}
+                    onClick={() =>
+                      handleDraftChange({
+                        ...draft,
+                        theme: option.id,
+                      })
+                    }
+                    className={`group flex flex-col justify-between rounded-xl border p-2.5 text-left transition-all cursor-pointer disabled:opacity-50 ${
+                      isSelected
+                        ? 'border-[#14325C] bg-white ring-2 ring-[#14325C]/20 shadow-xs'
+                        : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
+                    }`}
+                  >
+                    {/* 미니 전자칠판 스크린 미리보기 */}
+                    <div
+                      className={`relative mb-2.5 flex h-16 w-full flex-col justify-between overflow-hidden rounded-lg border p-2 ${option.preview.canvasClass} ${option.preview.borderClass}`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className={`h-1.5 w-8 rounded-xs ${option.preview.accentClass}`} />
+                        {isSelected && (
+                          <span className="flex h-4 w-4 items-center justify-center rounded-full bg-white text-slate-900">
+                            <Check className="h-2.5 w-2.5 stroke-[3]" />
+                          </span>
+                        )}
+                      </div>
+                      <div className="mx-auto h-2 w-10 rounded-xs bg-white/85" />
+                      <div className="grid grid-cols-3 gap-1">
+                        <span className={`h-4 rounded-[3px] border ${option.preview.cardClass} ${option.preview.borderClass}`} />
+                        <span className={`h-4 rounded-[3px] border ${option.preview.cardClass} ${option.preview.borderClass}`} />
+                        <span className={`h-4 rounded-[3px] border ${option.preview.cardClass} ${option.preview.borderClass}`} />
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">{option.name}</p>
+                      <p className="mt-0.5 text-[11px] text-slate-500 leading-snug break-keep">
+                        {option.tagline}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* 날씨 지역 설정 세부 폼 */}
           <StandbyWidgetEditorForm

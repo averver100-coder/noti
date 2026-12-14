@@ -1,4 +1,5 @@
 import { serializeWidgetOrder } from '../constants/config';
+import { parseStandbyTheme } from '../constants/standbyThemes';
 import type {
   AdminSyncResponse,
   AuditLogsResponse,
@@ -600,6 +601,7 @@ export async function updateWidgetSettings(
   standbyWidgets: StandbyWidgetSettings,
 ) {
   const widgetOrder = serializeWidgetOrder(standbyWidgets.order);
+  const standbyTheme = parseStandbyTheme(standbyWidgets.theme);
   return postJsonGas<{
     ok: boolean;
     systemSettings: SystemSettings;
@@ -610,6 +612,7 @@ export async function updateWidgetSettings(
     standbyWidgets: {
       ...standbyWidgets,
       order: widgetOrder.split(',') as StandbyWidgetSettings['order'],
+      theme: standbyTheme,
     },
     neisEnabled: standbyWidgets.meal.enabled,
     neisOfficeCode: standbyWidgets.meal.officeCode,
@@ -621,6 +624,7 @@ export async function updateWidgetSettings(
     timetableEnabled: standbyWidgets.timetable.enabled,
     ttimeApiUrl: standbyWidgets.timetable.apiUrl,
     widgetOrder,
+    standbyTheme,
   });
 }
 
