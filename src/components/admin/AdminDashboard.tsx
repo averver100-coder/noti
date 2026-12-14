@@ -59,6 +59,7 @@ import type {
   UserRole,
 } from '../../types';
 import { formatClockHMS } from '../../utils/date';
+import { canUserManageNotice } from '../../utils/noticePermission';
 import { NoticeOverlay } from '../classroom/NoticeOverlay';
 import { BrandLogo } from '../common/BrandLogo';
 import { ChangePinModal } from '../common/ChangePinModal';
@@ -370,6 +371,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   ) => {
     const currentUrl = getStoredGasUrl();
     if (!currentUrl) return;
+
+    const targetNotice = notices.find((n) => n.id === noticeId);
+    if (targetNotice && !canUserManageNotice(targetNotice, currentUser)) {
+      showToast('error', '본인이 작성한 공지사항만 삭제하거나 종료할 수 있습니다.');
+      return;
+    }
 
     try {
       const res = await toggleNotice(currentUrl, authToken, { noticeId, mode, active });

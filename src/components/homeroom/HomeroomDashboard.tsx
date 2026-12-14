@@ -10,6 +10,7 @@ import {
   FileEdit,
   KeyRound,
   Loader2,
+  Lock,
   LogOut,
   MapPin,
   RefreshCw,
@@ -50,6 +51,7 @@ import {
   isNoticeExpired,
   isNoticeScheduledPending,
 } from '../../utils/date';
+import { canUserManageNotice } from '../../utils/noticePermission';
 import { compareBoardsSmart, formatRoomNameDisplay } from '../../utils/room';
 import { classifyBoardConnection } from '../admin/BoardConnectionBadge';
 import { BrandLogo } from '../common/BrandLogo';
@@ -413,7 +415,14 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
     void executeSendNotice();
   };
 
+  const canControlNotice = (notice: Notice): boolean =>
+    canUserManageNotice(notice, currentUser);
+
   const handleTakeDownNotice = async (notice: Notice) => {
+    if (!canControlNotice(notice)) {
+      showToast('error', '본인이 작성한 공지사항만 삭제하거나 종료할 수 있습니다.');
+      return;
+    }
     const isPending = isNoticeScheduledPending(
       notice.scheduledAt,
       notice.active,
@@ -443,11 +452,6 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
     } finally {
       setBusyNoticeId(null);
     }
-  };
-
-  const canControlNotice = (notice: Notice): boolean => {
-    if (currentUser.role === 'SUPER' || currentUser.role === 'ADMIN') return true;
-    return !notice.authorId || notice.authorId === currentUser.userId;
   };
 
   return (
@@ -942,7 +946,7 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
                         내용 불러와 수정하기
                       </button>
 
-                      {canStop && (
+                      {canStop ? (
                         <button
                           type="button"
                           disabled={isBusy}
@@ -956,7 +960,12 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
                           )}
                           {pendingSchedule ? '예약 취소' : '칠판에서 내리기(종료)'}
                         </button>
-                      )}
+                      ) : (isLive || pendingSchedule) ? (
+                        <span className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] font-medium text-slate-500 whitespace-nowrap">
+                          <Lock className="h-3 w-3 text-slate-400" />
+                          타 작성자 공지 (열람 전용)
+                        </span>
+                      ) : null}
                     </div>
                   </article>
                 );

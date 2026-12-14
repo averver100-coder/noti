@@ -17,6 +17,7 @@ import {
   isNoticeExpired,
   isNoticeScheduledPending,
 } from '../../utils/date';
+import { canUserManageNotice } from '../../utils/noticePermission';
 import { compareBoardsSmart, formatTargetRoomsDisplay } from '../../utils/room';
 
 interface NoticeHistoryListProps {
@@ -58,6 +59,7 @@ export const NoticeHistoryList: React.FC<NoticeHistoryListProps> = ({
     return () => window.clearInterval(timer);
   }, [notices]);
 
+  const isSuperAdmin = currentUser.role === 'SUPER';
   const isTeacher = currentUser.role === 'TEACHER';
 
   const boardMap = useMemo(() => {
@@ -140,9 +142,11 @@ export const NoticeHistoryList: React.FC<NoticeHistoryListProps> = ({
             발송 내역 및 실시간 확인 현황
           </h2>
           <p className="mt-0.5 text-xs text-slate-500">
-            {isTeacher
-              ? '담당호실 공지 현황을 확인하며 본인이 작성한 공지만 종료·재발송·삭제할 수 있습니다.'
-              : '각 교실 전자칠판에서 확인 완료를 누른 비율과 미확인 교실을 실시간으로 파악합니다.'}
+            {isSuperAdmin
+              ? '각 교실 전자칠판에서 확인 완료를 누른 비율과 미확인 교실을 실시간으로 파악합니다.'
+              : isTeacher
+                ? '담당호실 공지 현황을 확인하며 본인이 작성한 공지만 종료·재발송·삭제할 수 있습니다.'
+                : '전체 공지의 확인 현황을 조회하며, 본인이 작성한 공지만 종료·재발송·삭제할 수 있습니다.'}
           </p>
         </div>
 
@@ -250,7 +254,7 @@ export const NoticeHistoryList: React.FC<NoticeHistoryListProps> = ({
 
             const isExpanded = expandedId === notice.id;
             const isBusy = busyId === notice.id;
-            const canManageNotice = !isTeacher || notice.authorId === currentUser.userId;
+            const canManageNotice = canUserManageNotice(notice, currentUser);
             const targetDisplayText =
               notice.target === 'ALL'
                 ? `전체 (${totalTargetCount}개 교실)`

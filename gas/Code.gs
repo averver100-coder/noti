@@ -696,6 +696,31 @@ function formatActorLabel_(user) {
   return user.department ? (user.name + ' (' + user.department + ')') : user.name;
 }
 
+/**
+ * 공지 제어 권한(삭제 / 조기 종료 / 다시 활성화 / 재발송 / 예약 취소 / 즉시 발송) 검증
+ * - 최고관리자(SUPER): 모든 공지 제어 가능
+ * - 그 외 모든 사용자(부장교사 ADMIN · 담임교사 TEACHER 등): 본인 작성 공지만 제어 가능
+ */
+function canUserManageNotice_(user, notice) {
+  if (!user || !notice) return false;
+  if (normalizeRole_(user.role) === 'SUPER') return true;
+
+  const noticeAuthorId = normalizeText_(notice.authorId);
+  const currentUserId = normalizeText_(user.userId);
+  if (noticeAuthorId) {
+    return Boolean(currentUserId) && noticeAuthorId === currentUserId;
+  }
+
+  // 레거시 공지(authorId 미기록 행)에 한해 작성자 표시명("성함 (부서)" 또는 "성함") 일치 여부 확인
+  const noticeAuthorName = normalizeText_(notice.authorName);
+  const expectedActorLabel = normalizeText_(formatActorLabel_(user));
+  if (noticeAuthorName && expectedActorLabel) {
+    return noticeAuthorName === expectedActorLabel;
+  }
+
+  return false;
+}
+
 function readUsers_(ss) {
   const sheet = ss.getSheetByName(SHEET_USERS);
   if (!sheet) return [];
@@ -2230,8 +2255,13 @@ function doPost(e) {
       });
     }
 
-    // 2) 공지 상태 전환 / 재발송 / 삭제
-    if (action === 'toggleNotice' || action === 'resendNotice' || action === 'deleteNotice') {
+    // 2) 공지 상태 전환 / 조기 종료 / 재발송 / 삭제
+    if (
+      action === 'toggleNotice' ||
+      action === 'updateNoticeStatus' ||
+      action === 'resendNotice' ||
+      action === 'deleteNotice'
+    ) {
       const noticeId = normalizeText_(payload.noticeId);
       const mode =
         action === 'resendNotice'
@@ -2251,17 +2281,21 @@ function doPost(e) {
       }
 
       if (!targetNotice) {
-        return jsonOutput_({ ok: false, error: '해당 공지ID를 찾을 수 없습니다: ' + noticeId });
+        return jsonOutput_({
+          ok: false,
+          message: '해당 공지ID를 찾을 수 없습니다: ' + noticeId,
+          error: '해당 공지ID를 찾을 수 없습니다: ' + noticeId
+        });
       }
 
-      // TEACHER 권한은 본인이 작성한 공지만 제어 가능
-      if (currentUser.role === 'TEACHER') {
-        if (!targetNotice.authorId || targetNotice.authorId !== currentUser.userId) {
-          return jsonOutput_({
-            ok: false,
-            error: '본인이 작성한 공지만 조기 종료, 재발송 또는 삭제할 수 있습니다.'
-          });
-        }
+      // 서버 측 권한 검증: 최고관리자(SUPER)는 모든 공지 제어 가능,
+      // 일반 교직원(부장교사 ADMIN · 담임교사 TEACHER 포함 모든 비-SUPER 사용자)은 본인 작성 공지만 제어 가능
+      if (!canUserManageNotice_(currentUser, targetNotice)) {
+        return jsonOutput_({
+          ok: false,
+          message: '본인이 작성한 공지사항만 삭제하거나 종료할 수 있습니다.',
+          error: '본인이 작성한 공지사항만 삭제하거나 종료할 수 있습니다.'
+        });
       }
 
       if (mode === 'delete') {
