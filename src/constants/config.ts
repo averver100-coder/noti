@@ -53,6 +53,7 @@ export const STORAGE_KEYS = {
   ACKED_PREFIX: 'alim_on_acked_',
   PENDING_ACKS_PREFIX: 'alim_on_pending_acks_',
   RELOAD_TOKEN: 'noti_reload_token',
+  WIDGET_ORDER: 'noti_widget_order',
   STANDBY_WIDGETS_OVERRIDE: 'noti_standby_widgets_override',
 } as const;
 
@@ -135,6 +136,41 @@ export function serializeWidgetOrder(
   raw?: string | ReadonlyArray<string> | null,
 ): string {
   return parseWidgetOrder(raw).join(',');
+}
+
+export function loadCachedWidgetOrder(): StandbyWidgetKey[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.WIDGET_ORDER);
+    if (!raw || !raw.trim()) {
+      return [...DEFAULT_WIDGET_ORDER];
+    }
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[')) {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parseWidgetOrder(parsed);
+      }
+    }
+    return parseWidgetOrder(trimmed);
+  } catch {
+    return [...DEFAULT_WIDGET_ORDER];
+  }
+}
+
+export function saveCachedWidgetOrder(
+  raw?: string | ReadonlyArray<string> | null,
+): StandbyWidgetKey[] {
+  const normalized = parseWidgetOrder(raw);
+  try {
+    const nextSerialized = JSON.stringify(normalized);
+    const existingRaw = localStorage.getItem(STORAGE_KEYS.WIDGET_ORDER);
+    if (existingRaw !== nextSerialized) {
+      localStorage.setItem(STORAGE_KEYS.WIDGET_ORDER, nextSerialized);
+    }
+  } catch {
+    // localStorage 접근 불가 환경 예외 무시
+  }
+  return normalized;
 }
 
 export const DEFAULT_STANDBY_WIDGETS: StandbyWidgetSettings = {

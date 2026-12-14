@@ -19,15 +19,24 @@ import {
   getFixedRoom,
   getOrCreateDeviceId,
   getStoredGasUrl,
+  loadCachedWidgetOrder,
   parseWidgetOrder,
   sanitizeStandbyWidgetSettings,
+  saveCachedWidgetOrder,
   saveFixedRoom,
+  serializeWidgetOrder,
 } from '../../constants/config';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { useSmartPolling } from '../../hooks/useSmartPolling';
 import { useWakeLock } from '../../hooks/useWakeLock';
 import { ackNotice, fetchBoardSync, sendBoardStateHeartbeat } from '../../services/gasApi';
-import type { Notice, PendingAckItem, RoomInfo, SystemSettings } from '../../types';
+import type {
+  Notice,
+  PendingAckItem,
+  RoomInfo,
+  StandbyWidgetKey,
+  SystemSettings,
+} from '../../types';
 import {
   formatClockHMS,
   formatKoreanDateFull,
@@ -137,7 +146,20 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
   const [syncError, setSyncError] = useState<string>('');
   const [isSyncing, setIsSyncing] = useState(false);
   const [isAckSubmitting, setIsAckSubmitting] = useState(false);
-  const [systemSettings, setSystemSettings] = useState<SystemSettings>(DEFAULT_SYSTEM_SETTINGS);
+  const [widgetOrder, setWidgetOrder] = useState<StandbyWidgetKey[]>(() =>
+    loadCachedWidgetOrder(),
+  );
+  const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => {
+    const initialOrder = loadCachedWidgetOrder();
+    return {
+      ...DEFAULT_SYSTEM_SETTINGS,
+      widgetOrder: serializeWidgetOrder(initialOrder),
+      standbyWidgets: {
+        ...DEFAULT_STANDBY_WIDGETS,
+        order: initialOrder,
+      },
+    };
+  });
   const [isMiniBarMode, setIsMiniBarMode] = useState(false);
   const [minimizeToast, setMinimizeToast] = useState<string | null>(null);
 
@@ -153,6 +175,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
   });
 
   const lastVersionRef = useRef<string>('');
+  const widgetOrderKeyRef = useRef<string>(serializeWidgetOrder(widgetOrder));
   const playedNoticeIdsRef = useRef<Set<string>>(new Set());
   const minimizeToastTimerRef = useRef<number | null>(null);
   const prevWindowBoundsRef = useRef<{
@@ -281,7 +304,21 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
               return;
             }
           }
-          setSystemSettings(res.systemSettings);
+          const incomingOrder = parseWidgetOrder(
+            res.systemSettings.widgetOrder ?? res.systemSettings.standbyWidgets?.order,
+          );
+          const incomingOrderKey = serializeWidgetOrder(incomingOrder);
+          saveCachedWidgetOrder(incomingOrder);
+          if (incomingOrderKey !== widgetOrderKeyRef.current) {
+            widgetOrderKeyRef.current = incomingOrderKey;
+            setWidgetOrder(incomingOrder);
+          }
+
+          setSystemSettings((prev) =>
+            JSON.stringify(prev) === JSON.stringify(res.systemSettings)
+              ? prev
+              : res.systemSettings!,
+          );
         }
 
         // 버전 변경 여부 또는 강제 동기화 여부 확인 후 불필요한 리렌더링 방지
@@ -593,7 +630,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
     );
     return {
       ...base,
-      order: parseWidgetOrder(systemSettings.widgetOrder ?? base.order),
+      order: widgetOrder,
       weather: {
         ...base.weather,
         enabled:
@@ -626,7 +663,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
           DEFAULT_TTIME_API_URL,
       },
     };
-  }, [systemSettings]);
+  }, [systemSettings, widgetOrder]);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#0B1120] text-slate-100 overflow-x-hidden">

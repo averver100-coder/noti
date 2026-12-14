@@ -19,10 +19,14 @@ import {
 } from 'lucide-react';
 import {
   ADMIN_POLL_INTERVAL_MS,
+  DEFAULT_STANDBY_WIDGETS,
   DEFAULT_SYSTEM_SETTINGS,
   ROLE_LABELS,
   getStoredGasUrl,
+  loadCachedWidgetOrder,
   saveCachedPublicRooms,
+  saveCachedWidgetOrder,
+  serializeWidgetOrder,
 } from '../../constants/config';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { useSmartPolling } from '../../hooks/useSmartPolling';
@@ -126,7 +130,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [ackLogs, setAckLogs] = useState<AckLog[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [users, setUsers] = useState<AuthUser[]>([]);
-  const [systemSettings, setSystemSettings] = useState<SystemSettings>(DEFAULT_SYSTEM_SETTINGS);
+  const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => {
+    const cachedOrder = loadCachedWidgetOrder();
+    return {
+      ...DEFAULT_SYSTEM_SETTINGS,
+      widgetOrder: serializeWidgetOrder(cachedOrder),
+      standbyWidgets: {
+        ...DEFAULT_STANDBY_WIDGETS,
+        order: cachedOrder,
+      },
+    };
+  });
   const [auditLoading, setAuditLoading] = useState(false);
   const [usersLoading, setUsersLoading] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -283,6 +297,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         setUsers([]);
       }
       if (res.systemSettings) {
+        saveCachedWidgetOrder(
+          res.systemSettings.widgetOrder ?? res.systemSettings.standbyWidgets?.order,
+        );
         setSystemSettings(res.systemSettings);
       }
       setLastSyncAt(formatClockHMS(new Date()));
@@ -673,6 +690,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!currentUrl) return;
     try {
       const res = await updateWidgetSettings(currentUrl, authToken, standbyWidgets);
+      saveCachedWidgetOrder(
+        res.systemSettings?.widgetOrder ??
+          res.systemSettings?.standbyWidgets?.order ??
+          standbyWidgets.order,
+      );
       if (res.systemSettings) {
         setSystemSettings(res.systemSettings);
       }
