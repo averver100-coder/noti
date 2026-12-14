@@ -2,11 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Bell,
-  Check,
   ClipboardList,
   Maximize2,
   Minus,
-  Palette,
   Settings,
   Wifi,
   WifiOff,
@@ -21,7 +19,8 @@ import {
   getFixedRoom,
   getOrCreateDeviceId,
   getStoredGasUrl,
-  loadCachedStandbyTheme,
+  loadCachedAutoThemeEnabled,
+  loadCachedSelectedTheme,
   loadCachedWidgetOrder,
   parseWidgetOrder,
   sanitizeStandbyWidgetSettings,
@@ -29,12 +28,12 @@ import {
   saveCachedWidgetOrder,
   saveFixedRoom,
   serializeWidgetOrder,
-  syncServerStandbyTheme,
 } from '../../constants/config';
 import {
   STANDBY_THEMES,
-  STANDBY_THEME_LIST,
+  getKstDateKey,
   parseStandbyTheme,
+  resolveEffectiveStandbyTheme,
 } from '../../constants/standbyThemes';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { useSmartPolling } from '../../hooks/useSmartPolling';
@@ -160,31 +159,45 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
   const [widgetOrder, setWidgetOrder] = useState<StandbyWidgetKey[]>(() =>
     loadCachedWidgetOrder(),
   );
-  const [activeThemeId, setActiveThemeId] = useState<StandbyThemeId>(() =>
-    loadCachedStandbyTheme(),
+  const [selectedThemeId, setSelectedThemeId] = useState<StandbyThemeId>(() =>
+    loadCachedSelectedTheme(),
   );
-  const [serverThemeId, setServerThemeId] = useState<StandbyThemeId>(() =>
-    loadCachedStandbyTheme(),
+  const [autoThemeEnabled, setAutoThemeEnabled] = useState<boolean>(() =>
+    loadCachedAutoThemeEnabled(),
   );
-  const [isThemeMenuOpen, setIsThemeMenuOpen] = useState(false);
-  const themeMenuRef = useRef<HTMLDivElement | null>(null);
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => {
     const initialOrder = loadCachedWidgetOrder();
-    const initialTheme = loadCachedStandbyTheme();
+    const initialSelectedTheme = loadCachedSelectedTheme();
+    const initialAutoTheme = loadCachedAutoThemeEnabled();
+    const initialEffectiveTheme = resolveEffectiveStandbyTheme(
+      initialSelectedTheme,
+      initialAutoTheme,
+    );
     return {
       ...DEFAULT_SYSTEM_SETTINGS,
       widgetOrder: serializeWidgetOrder(initialOrder),
-      standbyTheme: initialTheme,
+      standbyTheme: initialEffectiveTheme,
+      selectedTheme: initialSelectedTheme,
+      autoThemeEnabled: initialAutoTheme,
+      themeMode: initialAutoTheme ? 'auto' : 'manual',
+      effectiveTheme: initialEffectiveTheme,
       standbyWidgets: {
         ...DEFAULT_STANDBY_WIDGETS,
         order: initialOrder,
-        theme: initialTheme,
+        theme: initialSelectedTheme,
+        selectedTheme: initialSelectedTheme,
+        autoThemeEnabled: initialAutoTheme,
       },
     };
   });
   const [isMiniBarMode, setIsMiniBarMode] = useState(false);
   const [minimizeToast, setMinimizeToast] = useState<string | null>(null);
 
+  const kstDateKey = getKstDateKey(now);
+  const activeThemeId = useMemo<StandbyThemeId>(
+    () => resolveEffectiveStandbyTheme(selectedThemeId, autoThemeEnabled, kstDateKey),
+    [autoThemeEnabled, kstDateKey, selectedThemeId],
+  );
   const activeTheme = STANDBY_THEMES[activeThemeId];
 
   useWakeLock(systemSettings.keepScreenAwake !== false);
@@ -237,33 +250,6 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
         window.clearTimeout(minimizeToastTimerRef.current);
       }
     };
-  }, []);
-
-  // 테마 선택 팝오버 바깥 클릭 / ESC 닫기
-  useEffect(() => {
-    if (!isThemeMenuOpen) return;
-    const handlePointerDown = (e: PointerEvent) => {
-      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
-        setIsThemeMenuOpen(false);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsThemeMenuOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isThemeMenuOpen]);
-
-  const handleSelectTheme = useCallback((nextThemeId: StandbyThemeId) => {
-    const normalized = saveCachedStandbyTheme(nextThemeId);
-    setActiveThemeId(normalized);
-    setIsThemeMenuOpen(false);
   }, []);
 
   // 오프라인 동안 쌓인 미전송 확인 로그 재전송
@@ -365,15 +351,25 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
             setWidgetOrder(incomingOrder);
           }
 
-          const rawServerTheme =
-            res.systemSettings.standbyTheme ?? res.systemSettings.standbyWidgets?.theme;
-          if (rawServerTheme) {
-            const normalizedServerTheme = parseStandbyTheme(rawServerTheme);
-            setServerThemeId((prev) =>
-              prev === normalizedServerTheme ? prev : normalizedServerTheme,
+          const rawSelectedTheme =
+            res.systemSettings.selectedTheme ??
+            res.systemSettings.standbyWidgets?.selectedTheme ??
+            res.systemSettings.standbyWidgets?.theme ??
+            res.systemSettings.standbyTheme;
+          const incomingAutoTheme =
+            res.systemSettings.autoThemeEnabled !== undefined
+              ? Boolean(res.systemSettings.autoThemeEnabled)
+              : res.systemSettings.themeMode === 'auto'
+                ? true
+                : Boolean(res.systemSettings.standbyWidgets?.autoThemeEnabled);
+
+          if (rawSelectedTheme !== undefined || res.systemSettings.autoThemeEnabled !== undefined) {
+            const normalizedSelectedTheme = parseStandbyTheme(rawSelectedTheme);
+            saveCachedStandbyTheme(normalizedSelectedTheme, incomingAutoTheme);
+            setSelectedThemeId((prev) =>
+              prev === normalizedSelectedTheme ? prev : normalizedSelectedTheme,
             );
-            const resolvedTheme = syncServerStandbyTheme(normalizedServerTheme);
-            setActiveThemeId((prev) => (prev === resolvedTheme ? prev : resolvedTheme));
+            setAutoThemeEnabled((prev) => (prev === incomingAutoTheme ? prev : incomingAutoTheme));
           }
 
           setSystemSettings((prev) =>
@@ -758,7 +754,7 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
             </div>
           </div>
 
-          {/* 우측: GAS 연결 상태 + 무음/알림 상태 표시 + 테마 전환 + 수업 중 화면 내리기 */}
+          {/* 우측: GAS 연결 상태 + 무음/알림 상태 표시 + 수업 중 화면 내리기 */}
           <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0 select-none">
             <div className="hidden md:flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0">
               {!isOnline || connectionState === 'error' ? (
@@ -802,92 +798,6 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
                 {soundEnabled ? '🔊 알림음 활성' : '🔇 알림음 꺼짐'}
               </span>
             )}
-
-            {/* 교실 배경 컬러 테마 전환 팝오버 */}
-            <div ref={themeMenuRef} className="relative shrink-0">
-              <button
-                type="button"
-                onClick={() => setIsThemeMenuOpen((prev) => !prev)}
-                aria-expanded={isThemeMenuOpen}
-                aria-haspopup="menu"
-                aria-label="배경 테마 변경"
-                title={`현재 테마: ${activeTheme.name}`}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${activeTheme.headerActionButton}`}
-              >
-                <Palette className={`h-3.5 w-3.5 shrink-0 ${activeTheme.headerActionIcon}`} />
-                <span className="hidden sm:inline">테마</span>
-                <span
-                  aria-hidden="true"
-                  className={`h-2.5 w-2.5 rounded-full border border-white/30 shrink-0 ${activeTheme.preview.accentClass}`}
-                />
-              </button>
-
-              {isThemeMenuOpen && (
-                <div
-                  role="menu"
-                  aria-label="대기화면 배경 컬러 테마 선택"
-                  className={`absolute right-0 top-full mt-2 w-72 rounded-2xl border p-2.5 shadow-2xl backdrop-blur-xl ${activeTheme.popoverSurface}`}
-                >
-                  <div className="flex items-center justify-between px-2 pb-2 pt-0.5">
-                    <span className="text-xs font-bold text-white">대기화면 배경 테마</span>
-                    <span className={`text-[11px] ${activeTheme.cardMutedText}`}>
-                      {activeTheme.name}
-                    </span>
-                  </div>
-                  <div className="space-y-1.5">
-                    {STANDBY_THEME_LIST.map((option) => {
-                      const isSelected = option.id === activeThemeId;
-                      const isSchoolDefault = option.id === serverThemeId;
-                      return (
-                        <button
-                          key={option.id}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={isSelected}
-                          onClick={() => handleSelectTheme(option.id)}
-                          className={`flex w-full items-center gap-3 rounded-xl border px-2.5 py-2 text-left transition-colors cursor-pointer ${
-                            isSelected ? activeTheme.popoverItemActive : activeTheme.popoverItemIdle
-                          }`}
-                        >
-                          {/* 미니 컬러 스와치 */}
-                          <span
-                            aria-hidden="true"
-                            className={`flex h-9 w-11 shrink-0 flex-col justify-between overflow-hidden rounded-lg border p-1 ${option.preview.canvasClass} ${option.preview.borderClass}`}
-                          >
-                            <span className={`h-1.5 w-5 rounded-xs ${option.preview.accentClass}`} />
-                            <span className="grid grid-cols-3 gap-0.5">
-                              <span className={`h-2.5 rounded-[2px] ${option.preview.cardClass}`} />
-                              <span className={`h-2.5 rounded-[2px] ${option.preview.cardClass}`} />
-                              <span className={`h-2.5 rounded-[2px] ${option.preview.cardClass}`} />
-                            </span>
-                          </span>
-
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-xs font-bold text-white">
-                                {option.name}
-                              </span>
-                              {isSchoolDefault && (
-                                <span className={`text-[10px] font-medium whitespace-nowrap ${activeTheme.cardMutedText}`}>
-                                  · 학교 기본
-                                </span>
-                              )}
-                            </div>
-                            <p className={`mt-0.5 truncate text-[11px] ${activeTheme.cardMutedText}`}>
-                              {option.tagline}
-                            </p>
-                          </div>
-
-                          {isSelected && (
-                            <Check className="h-4 w-4 shrink-0 text-white" aria-hidden="true" />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
 
             <button
               type="button"

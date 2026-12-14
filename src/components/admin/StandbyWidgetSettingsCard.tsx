@@ -26,7 +26,9 @@ import {
   serializeWidgetOrder,
 } from '../../constants/config';
 import {
+  STANDBY_THEMES,
   STANDBY_THEME_LIST,
+  getDailyAutoStandbyTheme,
   parseStandbyTheme,
 } from '../../constants/standbyThemes';
 import {
@@ -60,11 +62,21 @@ interface TtimeTestResultState {
 function mergeSettingsWithSystemKeys(settings: SystemSettings): StandbyWidgetSettings {
   const sanitized = sanitizeStandbyWidgetSettings(settings.standbyWidgets);
   const resolvedOrder = parseWidgetOrder(settings.widgetOrder ?? sanitized.order);
-  const resolvedTheme = parseStandbyTheme(settings.standbyTheme ?? sanitized.theme);
+  const resolvedSelectedTheme = parseStandbyTheme(
+    settings.selectedTheme ?? sanitized.selectedTheme ?? sanitized.theme ?? settings.standbyTheme,
+  );
+  const resolvedAutoTheme =
+    settings.autoThemeEnabled !== undefined
+      ? Boolean(settings.autoThemeEnabled)
+      : settings.themeMode === 'auto'
+        ? true
+        : Boolean(sanitized.autoThemeEnabled);
   return {
     ...sanitized,
     order: resolvedOrder,
-    theme: resolvedTheme,
+    theme: resolvedSelectedTheme,
+    selectedTheme: resolvedSelectedTheme,
+    autoThemeEnabled: resolvedAutoTheme,
     weather: {
       ...sanitized.weather,
       enabled:
@@ -705,80 +717,153 @@ export const StandbyWidgetSettingsCard: React.FC<StandbyWidgetSettingsCardProps>
             );
           })()}
 
-          {/* 교실 대기화면 배경 컬러 테마 선택 */}
-          <div className="rounded-2xl border border-slate-200 bg-slate-50/75 p-4 space-y-3">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#14325C] text-white">
-                  <Palette className="h-4 w-4" />
-                </div>
-                <div className="min-w-0">
-                  <h4 className="text-xs sm:text-sm font-bold text-slate-900">
-                    교실 대기화면 배경 컬러 테마
-                  </h4>
-                  <p className="mt-0.5 text-[11px] text-slate-500 leading-relaxed break-keep">
-                    학교 분위기에 맞는 다크 컬러 테마를 선택하면 전 교실 전자칠판의 기본 배경 테마로 일괄 적용됩니다.
-                  </p>
-                </div>
-              </div>
-              <span className="text-[11px] font-semibold text-slate-600 whitespace-nowrap shrink-0">
-                선택됨: {STANDBY_THEME_LIST.find((t) => t.id === parseStandbyTheme(draft.theme))?.name}
-              </span>
-            </div>
+          {/* 대기화면 배경 테마 설정 */}
+          {(() => {
+            const selectedThemeId: StandbyThemeId = parseStandbyTheme(
+              draft.selectedTheme ?? draft.theme,
+            );
+            const isAutoThemeEnabled = Boolean(draft.autoThemeEnabled);
+            const todayAutoThemeId = getDailyAutoStandbyTheme();
+            const todayAutoTheme = STANDBY_THEMES[todayAutoThemeId];
+            const selectedThemeMeta = STANDBY_THEMES[selectedThemeId];
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-              {STANDBY_THEME_LIST.map((option) => {
-                const selectedThemeId: StandbyThemeId = parseStandbyTheme(draft.theme);
-                const isSelected = option.id === selectedThemeId;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    disabled={disabled || saving}
-                    aria-pressed={isSelected}
-                    onClick={() =>
-                      handleDraftChange({
-                        ...draft,
-                        theme: option.id,
-                      })
-                    }
-                    className={`group flex flex-col justify-between rounded-xl border p-2.5 text-left transition-all cursor-pointer disabled:opacity-50 ${
-                      isSelected
-                        ? 'border-[#14325C] bg-white ring-2 ring-[#14325C]/20 shadow-xs'
-                        : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70'
-                    }`}
-                  >
-                    {/* 미니 전자칠판 스크린 미리보기 */}
-                    <div
-                      className={`relative mb-2.5 flex h-16 w-full flex-col justify-between overflow-hidden rounded-lg border p-2 ${option.preview.canvasClass} ${option.preview.borderClass}`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className={`h-1.5 w-8 rounded-xs ${option.preview.accentClass}`} />
-                        {isSelected && (
-                          <span className="flex h-4 w-4 items-center justify-center rounded-full bg-white text-slate-900">
-                            <Check className="h-2.5 w-2.5 stroke-[3]" />
-                          </span>
-                        )}
-                      </div>
-                      <div className="mx-auto h-2 w-10 rounded-xs bg-white/85" />
-                      <div className="grid grid-cols-3 gap-1">
-                        <span className={`h-4 rounded-[3px] border ${option.preview.cardClass} ${option.preview.borderClass}`} />
-                        <span className={`h-4 rounded-[3px] border ${option.preview.cardClass} ${option.preview.borderClass}`} />
-                        <span className={`h-4 rounded-[3px] border ${option.preview.cardClass} ${option.preview.borderClass}`} />
-                      </div>
+            return (
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/75 p-4 space-y-3.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#14325C] text-white">
+                      <Palette className="h-4 w-4" />
                     </div>
-
-                    <div>
-                      <p className="text-xs font-bold text-slate-900">{option.name}</p>
-                      <p className="mt-0.5 text-[11px] text-slate-500 leading-snug break-keep">
-                        {option.tagline}
+                    <div className="min-w-0">
+                      <h4 className="text-xs sm:text-sm font-bold text-slate-900">
+                        대기화면 배경 테마 설정
+                      </h4>
+                      <p className="mt-0.5 text-[11px] text-slate-500 leading-relaxed break-keep">
+                        학교 전체 전자칠판의 배경 테마를 일괄 지정하거나, 매일 자정 기준으로 5가지 테마를 자동 순환할 수 있습니다.
                       </p>
                     </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                  </div>
+                  <span className="text-[11px] font-semibold text-slate-700 whitespace-nowrap shrink-0">
+                    {isAutoThemeEnabled
+                      ? `자동 순환 중 · 오늘: ${todayAutoTheme.name}`
+                      : `고정 테마: ${selectedThemeMeta.name}`}
+                  </span>
+                </div>
+
+                {/* 일일 테마 자동 변경 체크박스 옵션 */}
+                <label
+                  className={`flex items-start gap-3 rounded-xl border px-3.5 py-3 transition-colors ${
+                    disabled || saving
+                      ? 'cursor-not-allowed opacity-60 border-slate-200 bg-white'
+                      : isAutoThemeEnabled
+                        ? 'cursor-pointer border-[#14325C]/40 bg-[#14325C]/5'
+                        : 'cursor-pointer border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isAutoThemeEnabled}
+                    disabled={disabled || saving}
+                    onChange={(e) =>
+                      handleDraftChange({
+                        ...draft,
+                        autoThemeEnabled: e.target.checked,
+                      })
+                    }
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-[#14325C] cursor-pointer disabled:cursor-not-allowed"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <span className="block text-xs sm:text-sm font-bold text-slate-900 break-keep">
+                      일일 테마 자동 변경 (매일 자정 기준으로 5가지 테마가 하루씩 자동 순환됩니다)
+                    </span>
+                    <p className="mt-0.5 text-[11px] text-slate-500 leading-relaxed break-keep">
+                      {isAutoThemeEnabled
+                        ? `현재 자동 순환이 활성화되어 수동 테마 선택이 잠겨 있습니다. 오늘의 자동 적용 테마는 '${todayAutoTheme.name}'이며, 매일 00:00(한국시간)에 전 교실이 다음 테마로 자동 전환됩니다.`
+                        : '체크 해제 상태에서는 아래에서 직접 선택한 1가지 테마가 전 교실 전자칠판에 고정 유지됩니다.'}
+                    </p>
+                  </div>
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                  {STANDBY_THEME_LIST.map((option) => {
+                    const isManuallySelected = !isAutoThemeEnabled && option.id === selectedThemeId;
+                    const isTodayAutoTheme = isAutoThemeEnabled && option.id === todayAutoThemeId;
+                    const isHighlighted = isManuallySelected || isTodayAutoTheme;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        disabled={disabled || saving || isAutoThemeEnabled}
+                        aria-pressed={isManuallySelected}
+                        onClick={() =>
+                          handleDraftChange({
+                            ...draft,
+                            theme: option.id,
+                            selectedTheme: option.id,
+                          })
+                        }
+                        className={`group flex flex-col justify-between rounded-xl border p-2.5 text-left transition-all ${
+                          isAutoThemeEnabled
+                            ? isTodayAutoTheme
+                              ? 'border-emerald-500/70 bg-emerald-50/40 ring-1 ring-emerald-500/30 cursor-not-allowed'
+                              : 'border-slate-200 bg-slate-100/70 opacity-55 cursor-not-allowed'
+                            : isManuallySelected
+                              ? 'border-[#14325C] bg-white ring-2 ring-[#14325C]/20 shadow-xs cursor-pointer'
+                              : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70 cursor-pointer disabled:opacity-50'
+                        }`}
+                      >
+                        {/* 미니 전자칠판 스크린 미리보기 */}
+                        <div
+                          className={`relative mb-2.5 flex h-16 w-full flex-col justify-between overflow-hidden rounded-lg border p-2 ${option.preview.canvasClass} ${option.preview.borderClass}`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className={`h-1.5 w-8 rounded-xs ${option.preview.accentClass}`} />
+                            {isHighlighted && (
+                              <span
+                                className={`flex h-4 w-4 items-center justify-center rounded-full ${
+                                  isTodayAutoTheme
+                                    ? 'bg-emerald-400 text-slate-950'
+                                    : 'bg-white text-slate-900'
+                                }`}
+                              >
+                                <Check className="h-2.5 w-2.5 stroke-[3]" />
+                              </span>
+                            )}
+                          </div>
+                          <div className="mx-auto h-2 w-10 rounded-xs bg-white/85" />
+                          <div className="grid grid-cols-3 gap-1">
+                            <span
+                              className={`h-4 rounded-[3px] border ${option.preview.cardClass} ${option.preview.borderClass}`}
+                            />
+                            <span
+                              className={`h-4 rounded-[3px] border ${option.preview.cardClass} ${option.preview.borderClass}`}
+                            />
+                            <span
+                              className={`h-4 rounded-[3px] border ${option.preview.cardClass} ${option.preview.borderClass}`}
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between gap-1">
+                            <p className="text-xs font-bold text-slate-900">{option.name}</p>
+                            {isTodayAutoTheme && (
+                              <span className="text-[10px] font-bold text-emerald-700 whitespace-nowrap">
+                                오늘 적용
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-slate-500 leading-snug break-keep">
+                            {option.tagline}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* 날씨 지역 설정 세부 폼 */}
           <StandbyWidgetEditorForm

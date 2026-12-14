@@ -78,7 +78,7 @@ export const STANDBY_THEMES: Record<StandbyThemeId, StandbyThemeTokens> = {
   navy: {
     id: 'navy',
     name: '다크 네이비',
-    tagline: '기본 · 깔끔한 블루 슬레이트',
+    tagline: '학교 기본 · 깔끔한 블루 슬레이트',
     description: '깊은 네이비 톤과 또렷한 시인성으로 어떤 교실에도 무난하게 어울립니다.',
     preview: {
       canvasClass: 'bg-[#0B1120]',
@@ -369,4 +369,60 @@ export function parseStandbyTheme(raw?: string | null): StandbyThemeId {
 
 export function getStandbyThemeTokens(themeId?: string | null): StandbyThemeTokens {
   return STANDBY_THEMES[parseStandbyTheme(themeId)];
+}
+
+/**
+ * 한국 표준시(KST) 기준 YYYY-MM-DD 날짜 문자열을 반환합니다.
+ */
+export function getKstDateKey(date: Date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Seoul',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(date);
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) {
+      return `${y}-${m}-${d}`;
+    }
+  } catch {
+    // fallback below
+  }
+  const kst = new Date(date.getTime() + 9 * 60 * 60 * 1000);
+  const y = kst.getUTCFullYear();
+  const m = String(kst.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(kst.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * KST 날짜(YYYY-MM-DD) 기준 경과 일수 % 5로 오늘의 자동 순환 테마를 결정론적으로 계산합니다.
+ * 백엔드(Code.gs)의 getDailyAutoStandbyTheme_()와 동일한 알고리즘을 사용합니다.
+ */
+export function getDailyAutoStandbyTheme(dateOrYmd: Date | string = new Date()): StandbyThemeId {
+  const ymd = typeof dateOrYmd === 'string' ? dateOrYmd.trim() : getKstDateKey(dateOrYmd);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!match) {
+    return DEFAULT_STANDBY_THEME;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dayNumber = Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+  const idx = ((dayNumber % STANDBY_THEME_IDS.length) + STANDBY_THEME_IDS.length) % STANDBY_THEME_IDS.length;
+  return STANDBY_THEME_IDS[idx];
+}
+
+export function resolveEffectiveStandbyTheme(
+  selectedTheme?: string | null,
+  autoThemeEnabled?: boolean,
+  dateOrYmd: Date | string = new Date(),
+): StandbyThemeId {
+  if (autoThemeEnabled) {
+    return getDailyAutoStandbyTheme(dateOrYmd);
+  }
+  return parseStandbyTheme(selectedTheme);
 }

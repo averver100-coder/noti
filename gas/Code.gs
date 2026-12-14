@@ -53,12 +53,15 @@ const DEFAULT_WIDGET_ORDER_ = 'weather,meal,timetable';
 
 // 기본 교실 대기 화면 배경 컬러 테마 (navy | emerald | black | indigo | charcoal)
 const DEFAULT_STANDBY_THEME_ = 'navy';
+const STANDBY_THEME_ORDER_ = ['navy', 'emerald', 'black', 'indigo', 'charcoal'];
 
 // 기본 대기 화면 중앙 위젯 설정 (날씨 · 학교 급식 · 학급 시간표 · 학교 로고 슬라이더)
 const DEFAULT_STANDBY_WIDGETS_ = {
   enabled: true,
   order: ['weather', 'meal', 'timetable'],
   theme: DEFAULT_STANDBY_THEME_,
+  selectedTheme: DEFAULT_STANDBY_THEME_,
+  autoThemeEnabled: false,
   weather: {
     enabled: true,
     locationName: '서울특별시',
@@ -282,7 +285,9 @@ function ensureSystemSettingsSheet_(ss) {
     ['timetableEnabled', 'TRUE', '대기 화면 학급 시간표 위젯 표시 여부'],
     ['ttimeApiUrl', DEFAULT_TTIME_API_URL_, '쌤타임(ttime.srider.kr) 공개 시간표 API 기본 URL'],
     ['widgetOrder', DEFAULT_WIDGET_ORDER_, '대기 화면 위젯 카드 표시 순서 (weather,meal,timetable)'],
-    ['standbyTheme', DEFAULT_STANDBY_THEME_, '교실 대기 화면 배경 컬러 테마 (navy, emerald, black, indigo, charcoal)']
+    ['standbyTheme', DEFAULT_STANDBY_THEME_, '교실 대기 화면 배경 컬러 테마 (하위 호환 키)'],
+    ['selectedTheme', DEFAULT_STANDBY_THEME_, '교실 대기 화면 수동 지정 배경 컬러 테마 (navy, emerald, black, indigo, charcoal)'],
+    ['autoThemeEnabled', 'FALSE', '일일 테마 자동 변경 활성화 여부 (KST 자정 기준 5종 순환)']
   ];
 
   const rowsToAppend = [];
@@ -386,16 +391,25 @@ function sanitizeWidgetOrder_(raw) {
 
 function sanitizeStandbyTheme_(raw) {
   const clean = normalizeText_(raw).toLowerCase();
-  if (
-    clean === 'navy' ||
-    clean === 'emerald' ||
-    clean === 'black' ||
-    clean === 'indigo' ||
-    clean === 'charcoal'
-  ) {
+  if (STANDBY_THEME_ORDER_.indexOf(clean) !== -1) {
     return clean;
   }
   return DEFAULT_STANDBY_THEME_;
+}
+
+function getDailyAutoStandbyTheme_(dateObj) {
+  const targetDate = dateObj instanceof Date ? dateObj : new Date();
+  const ymd = Utilities.formatDate(targetDate, 'Asia/Seoul', 'yyyy-MM-dd');
+  const parts = ymd.split('-');
+  if (parts.length !== 3) {
+    return DEFAULT_STANDBY_THEME_;
+  }
+  const dayNumber = Math.floor(
+    Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])) / 86400000
+  );
+  const len = STANDBY_THEME_ORDER_.length;
+  const idx = ((dayNumber % len) + len) % len;
+  return STANDBY_THEME_ORDER_[idx];
 }
 
 function sanitizeStandbyWidgets_(raw) {
@@ -443,10 +457,17 @@ function sanitizeStandbyWidgets_(raw) {
     }
   }
 
+  const cleanedSelectedTheme = sanitizeStandbyTheme_(
+    obj.selectedTheme !== undefined ? obj.selectedTheme : obj.theme
+  );
+  const cleanedAutoTheme = obj.autoThemeEnabled !== undefined ? toBool_(obj.autoThemeEnabled) : false;
+
   return {
     enabled: obj.enabled !== undefined ? Boolean(obj.enabled) : base.enabled,
     order: sanitizeWidgetOrder_(obj.order).split(','),
-    theme: sanitizeStandbyTheme_(obj.theme),
+    theme: cleanedSelectedTheme,
+    selectedTheme: cleanedSelectedTheme,
+    autoThemeEnabled: cleanedAutoTheme,
     weather: {
       enabled: w.enabled !== undefined ? Boolean(w.enabled) : base.weather.enabled,
       locationName: normalizeText_(w.locationName) || base.weather.locationName,
@@ -519,8 +540,15 @@ function readSystemSettings_(ss) {
   const ttimeApiUrl = normalizeText_(map.ttimeApiUrl) || standbyWidgets.timetable.apiUrl || DEFAULT_TTIME_API_URL_;
   const rawWidgetOrder = normalizeText_(map.widgetOrder);
   const widgetOrder = sanitizeWidgetOrder_(rawWidgetOrder || standbyWidgets.order);
-  const rawStandbyTheme = normalizeText_(map.standbyTheme);
-  const standbyTheme = sanitizeStandbyTheme_(rawStandbyTheme || standbyWidgets.theme);
+  const rawSelectedTheme = normalizeText_(map.selectedTheme) || normalizeText_(map.standbyTheme);
+  const selectedTheme = sanitizeStandbyTheme_(
+    rawSelectedTheme || standbyWidgets.selectedTheme || standbyWidgets.theme
+  );
+  const autoThemeEnabled = map.autoThemeEnabled !== undefined
+    ? toBool_(map.autoThemeEnabled)
+    : Boolean(standbyWidgets.autoThemeEnabled);
+  const themeMode = autoThemeEnabled ? 'auto' : 'manual';
+  const effectiveTheme = autoThemeEnabled ? getDailyAutoStandbyTheme_(new Date()) : selectedTheme;
 
   standbyWidgets.weather.enabled = widgetWeatherEnabled;
   standbyWidgets.meal.enabled = widgetMealEnabled;
@@ -531,7 +559,9 @@ function readSystemSettings_(ss) {
   standbyWidgets.timetable.enabled = timetableEnabled;
   standbyWidgets.timetable.apiUrl = ttimeApiUrl;
   standbyWidgets.order = widgetOrder.split(',');
-  standbyWidgets.theme = standbyTheme;
+  standbyWidgets.theme = selectedTheme;
+  standbyWidgets.selectedTheme = selectedTheme;
+  standbyWidgets.autoThemeEnabled = autoThemeEnabled;
 
   const result = {};
   Object.keys(map).forEach(function (k) {
@@ -557,7 +587,11 @@ function readSystemSettings_(ss) {
   result.timetableEnabled = timetableEnabled;
   result.ttimeApiUrl = ttimeApiUrl;
   result.widgetOrder = widgetOrder;
-  result.standbyTheme = standbyTheme;
+  result.selectedTheme = selectedTheme;
+  result.autoThemeEnabled = autoThemeEnabled;
+  result.themeMode = themeMode;
+  result.effectiveTheme = effectiveTheme;
+  result.standbyTheme = effectiveTheme;
 
   return result;
 }
@@ -594,7 +628,9 @@ function upsertSystemSettings_(ss, patch) {
     timetableEnabled: '대기 화면 학급 시간표 위젯 표시 여부',
     ttimeApiUrl: '쌤타임(ttime.srider.kr) 공개 시간표 API 기본 URL',
     widgetOrder: '대기 화면 위젯 카드 표시 순서 (weather,meal,timetable)',
-    standbyTheme: '교실 대기 화면 배경 컬러 테마 (navy, emerald, black, indigo, charcoal)'
+    standbyTheme: '교실 대기 화면 배경 컬러 테마 (하위 호환 키)',
+    selectedTheme: '교실 대기 화면 수동 지정 배경 컬러 테마 (navy, emerald, black, indigo, charcoal)',
+    autoThemeEnabled: '일일 테마 자동 변경 활성화 여부 (KST 자정 기준 5종 순환)'
   };
 
   Object.keys(patch).forEach(function (key) {
@@ -3435,9 +3471,17 @@ function doPost(e) {
       const widgetOrder = sanitizeWidgetOrder_(
         payload.widgetOrder !== undefined ? payload.widgetOrder : cleanedWidgets.order
       );
-      const standbyTheme = sanitizeStandbyTheme_(
-        payload.standbyTheme !== undefined ? payload.standbyTheme : cleanedWidgets.theme
+      const selectedTheme = sanitizeStandbyTheme_(
+        payload.selectedTheme !== undefined
+          ? payload.selectedTheme
+          : (payload.standbyTheme !== undefined
+              ? payload.standbyTheme
+              : (cleanedWidgets.selectedTheme || cleanedWidgets.theme))
       );
+      const autoThemeEnabled = payload.autoThemeEnabled !== undefined
+        ? toBool_(payload.autoThemeEnabled)
+        : Boolean(cleanedWidgets.autoThemeEnabled);
+      const effectiveTheme = autoThemeEnabled ? getDailyAutoStandbyTheme_(now) : selectedTheme;
 
       cleanedWidgets.weather.enabled = widgetWeatherEnabled;
       cleanedWidgets.meal.enabled = widgetMealEnabled;
@@ -3448,7 +3492,9 @@ function doPost(e) {
       cleanedWidgets.timetable.enabled = timetableEnabled;
       cleanedWidgets.timetable.apiUrl = nextTtimeApiUrl;
       cleanedWidgets.order = widgetOrder.split(',');
-      cleanedWidgets.theme = standbyTheme;
+      cleanedWidgets.theme = selectedTheme;
+      cleanedWidgets.selectedTheme = selectedTheme;
+      cleanedWidgets.autoThemeEnabled = autoThemeEnabled;
 
       if (JSON.stringify(cleanedWidgets).length > 48000) {
         return jsonOutput_({ ok: false, error: '위젯 설정 데이터가 Google 시트 저장 한도를 초과했습니다.' });
@@ -3466,7 +3512,9 @@ function doPost(e) {
         timetableEnabled: timetableEnabled,
         ttimeApiUrl: nextTtimeApiUrl,
         widgetOrder: widgetOrder,
-        standbyTheme: standbyTheme
+        standbyTheme: selectedTheme,
+        selectedTheme: selectedTheme,
+        autoThemeEnabled: autoThemeEnabled
       };
 
       const extraKeys = Object.keys(payload);
@@ -3485,7 +3533,9 @@ function doPost(e) {
           k.indexOf('widget') === 0 ||
           k.indexOf('timetable') === 0 ||
           k.indexOf('ttime') === 0 ||
-          k.indexOf('standby') === 0
+          k.indexOf('standby') === 0 ||
+          k === 'selectedTheme' ||
+          k === 'autoThemeEnabled'
         ) {
           patch[k] = payload[k];
         }
@@ -3502,7 +3552,7 @@ function doPost(e) {
         '대기 화면 위젯·급식·시간표·테마 설정 변경',
         'ALL',
         '전체표시: ' + (cleanedWidgets.enabled ? 'ON' : 'OFF') +
-          ' · 테마: ' + standbyTheme +
+          ' · 테마: ' + (autoThemeEnabled ? ('자동순환(오늘:' + effectiveTheme + ')') : selectedTheme) +
           ' · 순서: ' + widgetOrder +
           ' · 날씨: ' + (widgetWeatherEnabled ? cleanedWidgets.weather.locationName : 'OFF') +
           ' · 급식: ' + (widgetMealEnabled ? (nextSchoolName || nextSchoolCode || '연동대기') : 'OFF') +

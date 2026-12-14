@@ -164,6 +164,8 @@ export type StandbyWidgetKey = 'weather' | 'meal' | 'timetable';
 
 export type StandbyThemeId = 'navy' | 'emerald' | 'black' | 'indigo' | 'charcoal';
 
+export type StandbyThemeMode = 'manual' | 'auto';
+
 export interface TimetableWidgetConfig {
   enabled: boolean;
   apiUrl: string;
@@ -173,6 +175,8 @@ export interface StandbyWidgetSettings {
   enabled: boolean;
   order?: StandbyWidgetKey[];
   theme?: StandbyThemeId;
+  selectedTheme?: StandbyThemeId;
+  autoThemeEnabled?: boolean;
   weather: WeatherWidgetConfig;
   meal: MealWidgetConfig;
   timetable: TimetableWidgetConfig;
@@ -200,6 +204,10 @@ export interface SystemSettings {
   ttimeApiUrl?: string;
   widgetOrder?: string;
   standbyTheme?: StandbyThemeId;
+  selectedTheme?: StandbyThemeId;
+  autoThemeEnabled?: boolean;
+  themeMode?: StandbyThemeMode;
+  effectiveTheme?: StandbyThemeId;
 }
 
 export interface AuditLog {

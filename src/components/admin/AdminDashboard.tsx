@@ -23,13 +23,13 @@ import {
   DEFAULT_SYSTEM_SETTINGS,
   ROLE_LABELS,
   getStoredGasUrl,
-  loadCachedStandbyTheme,
+  loadCachedAutoThemeEnabled,
+  loadCachedSelectedTheme,
   loadCachedWidgetOrder,
   saveCachedPublicRooms,
   saveCachedStandbyTheme,
   saveCachedWidgetOrder,
   serializeWidgetOrder,
-  syncServerStandbyTheme,
 } from '../../constants/config';
 import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { useSmartPolling } from '../../hooks/useSmartPolling';
@@ -135,15 +135,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => {
     const cachedOrder = loadCachedWidgetOrder();
-    const cachedTheme = loadCachedStandbyTheme();
+    const cachedSelectedTheme = loadCachedSelectedTheme();
+    const cachedAutoTheme = loadCachedAutoThemeEnabled();
     return {
       ...DEFAULT_SYSTEM_SETTINGS,
       widgetOrder: serializeWidgetOrder(cachedOrder),
-      standbyTheme: cachedTheme,
+      standbyTheme: cachedSelectedTheme,
+      selectedTheme: cachedSelectedTheme,
+      autoThemeEnabled: cachedAutoTheme,
+      themeMode: cachedAutoTheme ? 'auto' : 'manual',
       standbyWidgets: {
         ...DEFAULT_STANDBY_WIDGETS,
         order: cachedOrder,
-        theme: cachedTheme,
+        theme: cachedSelectedTheme,
+        selectedTheme: cachedSelectedTheme,
+        autoThemeEnabled: cachedAutoTheme,
       },
     };
   });
@@ -306,10 +312,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         saveCachedWidgetOrder(
           res.systemSettings.widgetOrder ?? res.systemSettings.standbyWidgets?.order,
         );
-        const serverTheme =
-          res.systemSettings.standbyTheme ?? res.systemSettings.standbyWidgets?.theme;
-        if (serverTheme) {
-          syncServerStandbyTheme(serverTheme);
+        const serverSelectedTheme =
+          res.systemSettings.selectedTheme ??
+          res.systemSettings.standbyWidgets?.selectedTheme ??
+          res.systemSettings.standbyWidgets?.theme ??
+          res.systemSettings.standbyTheme;
+        const serverAutoTheme =
+          res.systemSettings.autoThemeEnabled !== undefined
+            ? Boolean(res.systemSettings.autoThemeEnabled)
+            : res.systemSettings.themeMode === 'auto'
+              ? true
+              : Boolean(res.systemSettings.standbyWidgets?.autoThemeEnabled);
+        if (serverSelectedTheme !== undefined || res.systemSettings.autoThemeEnabled !== undefined) {
+          saveCachedStandbyTheme(serverSelectedTheme, serverAutoTheme);
         }
         setSystemSettings(res.systemSettings);
       }
@@ -706,14 +721,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           res.systemSettings?.standbyWidgets?.order ??
           standbyWidgets.order,
       );
-      const savedTheme =
-        res.systemSettings?.standbyTheme ??
+      const savedSelectedTheme =
+        res.systemSettings?.selectedTheme ??
+        res.systemSettings?.standbyWidgets?.selectedTheme ??
         res.systemSettings?.standbyWidgets?.theme ??
+        standbyWidgets.selectedTheme ??
         standbyWidgets.theme;
-      if (savedTheme) {
-        saveCachedStandbyTheme(savedTheme);
-        syncServerStandbyTheme(savedTheme);
-      }
+      const savedAutoTheme =
+        res.systemSettings?.autoThemeEnabled !== undefined
+          ? Boolean(res.systemSettings.autoThemeEnabled)
+          : Boolean(standbyWidgets.autoThemeEnabled);
+      saveCachedStandbyTheme(savedSelectedTheme, savedAutoTheme);
       if (res.systemSettings) {
         setSystemSettings(res.systemSettings);
       }

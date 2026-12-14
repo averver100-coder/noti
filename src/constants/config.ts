@@ -12,7 +12,11 @@ import type {
   SystemSettings,
   UserRole,
 } from '../types';
-import { DEFAULT_STANDBY_THEME, parseStandbyTheme } from './standbyThemes';
+import {
+  DEFAULT_STANDBY_THEME,
+  parseStandbyTheme,
+  resolveEffectiveStandbyTheme,
+} from './standbyThemes';
 
 /**
  * 전자칠판 스마트 폴링 주기 (20초)
@@ -57,7 +61,7 @@ export const STORAGE_KEYS = {
   RELOAD_TOKEN: 'noti_reload_token',
   WIDGET_ORDER: 'noti_widget_order',
   STANDBY_THEME: 'noti_standby_theme',
-  STANDBY_THEME_SERVER: 'noti_standby_theme_server',
+  STANDBY_THEME_AUTO: 'noti_standby_theme_auto',
   STANDBY_WIDGETS_OVERRIDE: 'noti_standby_widgets_override',
 } as const;
 
@@ -177,7 +181,39 @@ export function saveCachedWidgetOrder(
   return normalized;
 }
 
+export function loadCachedAutoThemeEnabled(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.STANDBY_THEME_AUTO) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveCachedAutoThemeEnabled(enabled: boolean): boolean {
+  const normalized = Boolean(enabled);
+  try {
+    const serialized = normalized ? 'true' : 'false';
+    if (localStorage.getItem(STORAGE_KEYS.STANDBY_THEME_AUTO) !== serialized) {
+      localStorage.setItem(STORAGE_KEYS.STANDBY_THEME_AUTO, serialized);
+    }
+  } catch {
+    // localStorage 접근 불가 환경 예외 무시
+  }
+  return normalized;
+}
+
 export function loadCachedStandbyTheme(): StandbyThemeId {
+  try {
+    const autoEnabled = loadCachedAutoThemeEnabled();
+    const raw = localStorage.getItem(STORAGE_KEYS.STANDBY_THEME);
+    const savedTheme = raw && raw.trim() ? parseStandbyTheme(raw) : DEFAULT_STANDBY_THEME;
+    return resolveEffectiveStandbyTheme(savedTheme, autoEnabled);
+  } catch {
+    return DEFAULT_STANDBY_THEME;
+  }
+}
+
+export function loadCachedSelectedTheme(): StandbyThemeId {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.STANDBY_THEME);
     if (!raw || !raw.trim()) {
@@ -189,53 +225,29 @@ export function loadCachedStandbyTheme(): StandbyThemeId {
   }
 }
 
-export function saveCachedStandbyTheme(raw?: string | null): StandbyThemeId {
-  const normalized = parseStandbyTheme(raw);
+export function saveCachedStandbyTheme(
+  rawSelectedTheme?: string | null,
+  autoThemeEnabled?: boolean,
+): StandbyThemeId {
+  const normalizedTheme = parseStandbyTheme(rawSelectedTheme);
+  const autoFlag =
+    autoThemeEnabled !== undefined ? saveCachedAutoThemeEnabled(autoThemeEnabled) : loadCachedAutoThemeEnabled();
   try {
-    if (localStorage.getItem(STORAGE_KEYS.STANDBY_THEME) !== normalized) {
-      localStorage.setItem(STORAGE_KEYS.STANDBY_THEME, normalized);
+    if (localStorage.getItem(STORAGE_KEYS.STANDBY_THEME) !== normalizedTheme) {
+      localStorage.setItem(STORAGE_KEYS.STANDBY_THEME, normalizedTheme);
     }
   } catch {
     // localStorage 접근 불가 환경 예외 무시
   }
-  return normalized;
-}
-
-/**
- * 서버 학교 기본 테마가 변경되었을 때만 교실 로컬 테마를 자동 동기화합니다.
- * 교사가 전자칠판에서 직접 고른 로컬 테마는 다음 폴링에서 유지되며,
- * 관리자가 새 학교 기본 테마를 저장하면 전 교실이 즉시 새 테마를 반영합니다.
- */
-export function syncServerStandbyTheme(rawServerTheme?: string | null): StandbyThemeId {
-  const serverTheme = parseStandbyTheme(rawServerTheme);
-  try {
-    const prevServerRaw = localStorage.getItem(STORAGE_KEYS.STANDBY_THEME_SERVER);
-    const localRaw = localStorage.getItem(STORAGE_KEYS.STANDBY_THEME);
-
-    if (prevServerRaw !== serverTheme) {
-      localStorage.setItem(STORAGE_KEYS.STANDBY_THEME_SERVER, serverTheme);
-      // 최초 동기화 시 이미 로컬 선택값이 있었다면 존중하되, 이후 서버 변경은 즉시 전파
-      if (!localRaw || prevServerRaw !== null) {
-        localStorage.setItem(STORAGE_KEYS.STANDBY_THEME, serverTheme);
-        return serverTheme;
-      }
-      return parseStandbyTheme(localRaw);
-    }
-
-    if (localRaw && localRaw.trim()) {
-      return parseStandbyTheme(localRaw);
-    }
-    localStorage.setItem(STORAGE_KEYS.STANDBY_THEME, serverTheme);
-    return serverTheme;
-  } catch {
-    return serverTheme;
-  }
+  return resolveEffectiveStandbyTheme(normalizedTheme, autoFlag);
 }
 
 export const DEFAULT_STANDBY_WIDGETS: StandbyWidgetSettings = {
   enabled: true,
   order: [...DEFAULT_WIDGET_ORDER],
   theme: DEFAULT_STANDBY_THEME,
+  selectedTheme: DEFAULT_STANDBY_THEME,
+  autoThemeEnabled: false,
   weather: {
     enabled: true,
     locationName: '서울특별시',
@@ -291,6 +303,10 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   ttimeApiUrl: DEFAULT_TTIME_API_URL,
   widgetOrder: DEFAULT_WIDGET_ORDER_STRING,
   standbyTheme: DEFAULT_STANDBY_THEME,
+  selectedTheme: DEFAULT_STANDBY_THEME,
+  autoThemeEnabled: false,
+  themeMode: 'manual',
+  effectiveTheme: DEFAULT_STANDBY_THEME,
 };
 
 export const BUILT_IN_NOTICE_TEMPLATES: NoticeTemplate[] = [
@@ -790,12 +806,15 @@ export function sanitizeStandbyWidgetSettings(
       : DEFAULT_TTIME_API_URL;
 
   const cleanOrder = parseWidgetOrder(raw.order);
-  const cleanTheme = parseStandbyTheme(raw.theme);
+  const cleanTheme = parseStandbyTheme(raw.selectedTheme ?? raw.theme);
+  const cleanAutoTheme = Boolean(raw.autoThemeEnabled);
 
   return {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : base.enabled,
     order: cleanOrder,
     theme: cleanTheme,
+    selectedTheme: cleanTheme,
+    autoThemeEnabled: cleanAutoTheme,
     weather: {
       enabled:
         typeof rawWeather.enabled === 'boolean' ? rawWeather.enabled : base.weather.enabled,

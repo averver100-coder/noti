@@ -601,7 +601,9 @@ export async function updateWidgetSettings(
   standbyWidgets: StandbyWidgetSettings,
 ) {
   const widgetOrder = serializeWidgetOrder(standbyWidgets.order);
-  const standbyTheme = parseStandbyTheme(standbyWidgets.theme);
+  const selectedTheme = parseStandbyTheme(standbyWidgets.selectedTheme ?? standbyWidgets.theme);
+  const autoThemeEnabled = Boolean(standbyWidgets.autoThemeEnabled);
+  const themeMode = autoThemeEnabled ? 'auto' : 'manual';
   return postJsonGas<{
     ok: boolean;
     systemSettings: SystemSettings;
@@ -612,7 +614,9 @@ export async function updateWidgetSettings(
     standbyWidgets: {
       ...standbyWidgets,
       order: widgetOrder.split(',') as StandbyWidgetSettings['order'],
-      theme: standbyTheme,
+      theme: selectedTheme,
+      selectedTheme,
+      autoThemeEnabled,
     },
     neisEnabled: standbyWidgets.meal.enabled,
     neisOfficeCode: standbyWidgets.meal.officeCode,
@@ -624,7 +628,10 @@ export async function updateWidgetSettings(
     timetableEnabled: standbyWidgets.timetable.enabled,
     ttimeApiUrl: standbyWidgets.timetable.apiUrl,
     widgetOrder,
-    standbyTheme,
+    standbyTheme: selectedTheme,
+    selectedTheme,
+    autoThemeEnabled,
+    themeMode,
   });
 }
 
