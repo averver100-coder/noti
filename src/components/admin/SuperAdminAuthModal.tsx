@@ -87,8 +87,8 @@ export const SuperAdminAuthModal: React.FC<SuperAdminAuthModalProps> = ({
       return;
     }
 
-    if (!/^\d{4}$/.test(pinToVerify)) {
-      setError('개인 PIN 번호 4자리를 입력해 주세요.');
+    if (!/^\d{6}$/.test(pinToVerify)) {
+      setError('개인 PIN 번호 6자리를 입력해 주세요.');
       return;
     }
 
@@ -240,7 +240,7 @@ export const SuperAdminAuthModal: React.FC<SuperAdminAuthModalProps> = ({
                 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-300"
               >
                 <Lock className="h-3.5 w-3.5 text-amber-300" />
-                개인 PIN 4자리
+                개인 PIN 6자리
               </label>
               <div className="relative">
                 <input
@@ -248,17 +248,20 @@ export const SuperAdminAuthModal: React.FC<SuperAdminAuthModalProps> = ({
                   type={showPin ? 'text' : 'password'}
                   inputMode="numeric"
                   pattern="[0-9]*"
-                  maxLength={4}
+                  maxLength={6}
                   autoComplete="current-password"
                   disabled={submitting || isLockedOut}
                   value={pin}
                   onChange={(e) => {
-                    const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 4);
+                    const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 6);
                     setPin(digitsOnly);
                     setError('');
+                    if (digitsOnly.length === 6 && !isLockedOut && !submitting && identifier.trim()) {
+                      void attemptLogin(digitsOnly);
+                    }
                   }}
-                  placeholder="숫자 4자리 입력"
-                  className="h-12 w-full rounded-xl border border-slate-700 bg-slate-950 pl-4 pr-11 text-sm font-mono-tabular tracking-widest text-white placeholder:font-sans placeholder:tracking-normal placeholder:text-slate-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25 disabled:opacity-50"
+                  placeholder="숫자 6자리 입력"
+                  className="h-12 w-full rounded-xl border border-slate-700 bg-slate-950 pl-4 pr-11 text-sm font-mono-tabular tracking-[0.4em] text-white placeholder:font-sans placeholder:tracking-normal placeholder:text-slate-500 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-400/25 disabled:opacity-50"
                 />
                 <button
                   type="button"

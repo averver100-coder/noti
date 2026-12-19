@@ -271,6 +271,9 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
                     const digitsOnly = e.target.value.replace(/\D/g, '').slice(0, 4);
                     setPin(digitsOnly);
                     setError('');
+                    if (digitsOnly.length === 4 && !isLockedOut && !submitting && identifier.trim()) {
+                      void attemptLogin(digitsOnly);
+                    }
                   }}
                   placeholder="숫자 4자리 입력"
                   className="h-12 w-full rounded-xl border border-slate-700 bg-slate-950 pl-4 pr-11 text-sm font-mono-tabular tracking-widest text-white placeholder:font-sans placeholder:tracking-normal placeholder:text-slate-500 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/30 disabled:opacity-50"
