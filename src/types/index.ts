@@ -115,6 +115,10 @@ export type AuditActionType =
   | '자동회수설정변경'
   | '위젯설정변경'
   | 'PIN변경'
+  | 'PIN등록'
+  | 'PIN초기화요청'
+  | 'PIN초기화승인'
+  | 'PIN초기화반려'
   | 'PIN잠금'
   | '기기등록'
   | '원격학급변경'
@@ -341,6 +345,20 @@ export interface BoardSyncResponse {
   error?: string;
 }
 
+export type PinResetStatus = 'PENDING' | 'DONE' | 'REJECTED';
+
+export interface PinResetRequest {
+  id: string;
+  userId: string;
+  name: string;
+  role: UserRole;
+  targetLabel: string;
+  status: PinResetStatus;
+  requestedAt: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+}
+
 export interface AdminSyncResponse {
   ok: boolean;
   authRequired?: boolean;
@@ -353,6 +371,7 @@ export interface AdminSyncResponse {
   ackLogs?: AckLog[];
   auditLogs?: AuditLog[];
   users?: AuthUser[];
+  pinResetRequests?: PinResetRequest[];
   systemSettings?: SystemSettings;
   error?: string;
 }

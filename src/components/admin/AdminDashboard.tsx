@@ -35,6 +35,7 @@ import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { useSmartPolling } from '../../hooks/useSmartPolling';
 import {
   GasApiError,
+  approvePinReset,
   createNotice,
   deleteBoard,
   deleteRegisteredDevice,
@@ -43,6 +44,7 @@ import {
   fetchAdminSync,
   fetchAuditLogs,
   fetchUsers,
+  rejectPinReset,
   saveUser,
   syncBoards,
   toggleNotice,
@@ -63,6 +65,7 @@ import type {
   Notice,
   NoticeType,
   ParsedBoardInput,
+  PinResetRequest,
   RegisteredDevice,
   StandbyWidgetSettings,
   SystemSettings,
@@ -86,6 +89,7 @@ import { NoticeComposer } from './NoticeComposer';
 import { NoticeHistoryList } from './NoticeHistoryList';
 import { RemoteControlPanel } from './RemoteControlPanel';
 import { StandbyWidgetSettingsCard } from './StandbyWidgetSettingsCard';
+import { PinResetRequestsBanner } from './PinResetRequestsBanner';
 import { UserManagerTab } from './UserManagerTab';
 
 interface AdminDashboardProps {
@@ -134,6 +138,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [ackLogs, setAckLogs] = useState<AckLog[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [users, setUsers] = useState<AuthUser[]>([]);
+  const [pinResetRequests, setPinResetRequests] = useState<PinResetRequest[]>([]);
+  const [busyPinResetId, setBusyPinResetId] = useState<string | null>(null);
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => {
     const cachedOrder = loadCachedWidgetOrder();
     const cachedSelectedTheme = loadCachedSelectedTheme();
@@ -309,6 +315,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         setUsers(res.users);
       } else {
         setUsers([]);
+      }
+      if (isSuperAdmin && Array.isArray(res.pinResetRequests)) {
+        setPinResetRequests(res.pinResetRequests);
+      } else if (!isSuperAdmin) {
+        setPinResetRequests([]);
       }
       if (res.systemSettings) {
         saveCachedWidgetOrder(
@@ -861,7 +872,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 }`}
               >
                 <Users className="h-4 w-4 shrink-0" />
-                교직원 권한 관리
+                <span className="flex-1 text-left">교직원 권한 관리</span>
+                {isSuperAdmin && pinResetRequests.length > 0 && (
+                  <span className="rounded-full bg-rose-500 px-2 py-0.5 font-mono-tabular text-[10px] font-bold text-white">
+                    {pinResetRequests.length}
+                  </span>
+                )}
               </button>
             )}
           </nav>
@@ -1001,6 +1017,58 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
         {/* 메인 뷰포트 */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 mx-auto w-full max-w-7xl space-y-6">
+          {isSuperAdmin && pinResetRequests.length > 0 && (
+            <PinResetRequestsBanner
+              requests={pinResetRequests}
+              busyId={busyPinResetId}
+              onApprove={(req) => {
+                void (async () => {
+                  const currentUrl = getStoredGasUrl();
+                  if (!currentUrl) return;
+                  setBusyPinResetId(req.id);
+                  try {
+                    await approvePinReset(currentUrl, authToken, req.id);
+                    setPinResetRequests((prev) => prev.filter((item) => item.id !== req.id));
+                    showToast(
+                      'success',
+                      `${req.name} 선생님의 PIN 번호가 초기화되었습니다. 재접속 시 새 4자리 PIN을 등록할 수 있습니다.`,
+                    );
+                    void loadAdminData();
+                  } catch (err) {
+                    if (handleAuthError(err)) return;
+                    showToast(
+                      'error',
+                      err instanceof Error ? err.message : 'PIN 초기화 승인에 실패했습니다.',
+                    );
+                  } finally {
+                    setBusyPinResetId(null);
+                  }
+                })();
+              }}
+              onReject={(req) => {
+                void (async () => {
+                  const currentUrl = getStoredGasUrl();
+                  if (!currentUrl) return;
+                  setBusyPinResetId(req.id);
+                  try {
+                    await rejectPinReset(currentUrl, authToken, req.id);
+                    setPinResetRequests((prev) => prev.filter((item) => item.id !== req.id));
+                    showToast('success', `${req.name} 선생님의 PIN 초기화 요청을 반려했습니다.`);
+                    void loadAdminData();
+                  } catch (err) {
+                    if (handleAuthError(err)) return;
+                    showToast(
+                      'error',
+                      err instanceof Error ? err.message : 'PIN 초기화 반려에 실패했습니다.',
+                    );
+                  } finally {
+                    setBusyPinResetId(null);
+                  }
+                })();
+              }}
+            />
+          )}
+
           {!gasUrl && canOpenSettings && (
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50 p-5 text-amber-950">
               <div className="flex items-start gap-3">

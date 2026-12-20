@@ -169,12 +169,12 @@ export const UserManagerTab: React.FC<UserManagerTabProps> = ({
       return;
     }
 
-    if (!isEditMode && !/^\d{4}$/.test(cleanPin)) {
-      setFormError('신규 계정 등록 시 숫자 4자리 PIN 번호가 필요합니다.');
+    if (!isEditMode && role === 'SUPER' && !/^\d{4}$/.test(cleanPin)) {
+      setFormError('최고관리자 계정 등록 시 숫자 4자리 PIN 번호가 필요합니다.');
       return;
     }
-    if (isEditMode && cleanPin && !/^\d{4}$/.test(cleanPin)) {
-      setFormError('PIN 번호를 변경하려면 숫자 4자리로 입력해 주세요.');
+    if (cleanPin && !/^\d{4}$/.test(cleanPin)) {
+      setFormError('PIN 번호를 지정하거나 변경하려면 숫자 4자리로 입력해 주세요.');
       return;
     }
 
@@ -330,7 +330,13 @@ export const UserManagerTab: React.FC<UserManagerTabProps> = ({
             <div>
               <label className="block text-xs font-bold text-slate-700">
                 개인 PIN (4자리){' '}
-                {isEditMode && <span className="font-normal text-slate-400">(변경 시에만 입력)</span>}
+                <span className="font-normal text-slate-400">
+                  {isEditMode
+                    ? '(변경 시에만 입력)'
+                    : role === 'SUPER'
+                      ? '(필수)'
+                      : '(비워두면 최초 로그인 시 본인 등록)'}
+                </span>
               </label>
               <div className="relative mt-1.5">
                 <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -340,7 +346,13 @@ export const UserManagerTab: React.FC<UserManagerTabProps> = ({
                   maxLength={4}
                   value={pin}
                   onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder={isEditMode ? '변경 안 함' : '숫자 4자리'}
+                  placeholder={
+                    isEditMode
+                      ? '변경 안 함'
+                      : role === 'SUPER'
+                        ? '숫자 4자리'
+                        : '미입력 시 본인 등록'
+                  }
                   className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 font-mono-tabular text-xs text-slate-900 focus:border-sky-600 focus:outline-none"
                 />
               </div>

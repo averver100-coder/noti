@@ -343,6 +343,63 @@ export async function changePin(
   });
 }
 
+export async function requestPinReset(
+  gasUrl: string,
+  params: {
+    userId?: string;
+    name?: string;
+  },
+) {
+  return postJsonGas<{
+    ok: boolean;
+    status?: 'PENDING';
+    alreadyPending?: boolean;
+    noPin?: boolean;
+    requestedAt?: string;
+    message?: string;
+    error?: string;
+  }>(gasUrl, {
+    action: 'requestPinReset',
+    ...(params.userId ? { userId: params.userId.trim() } : {}),
+    ...(params.name ? { name: params.name.trim() } : {}),
+  });
+}
+
+export async function approvePinReset(
+  gasUrl: string,
+  authToken: string,
+  requestId: string,
+) {
+  return postJsonGas<{
+    ok: boolean;
+    requestId: string;
+    userId?: string;
+    status: 'DONE';
+    version: string;
+  }>(gasUrl, {
+    action: 'approvePinReset',
+    authToken,
+    requestId: requestId.trim(),
+  });
+}
+
+export async function rejectPinReset(
+  gasUrl: string,
+  authToken: string,
+  requestId: string,
+) {
+  return postJsonGas<{
+    ok: boolean;
+    requestId: string;
+    status: 'REJECTED';
+    version: string;
+  }>(gasUrl, {
+    action: 'rejectPinReset',
+    authToken,
+    requestId: requestId.trim(),
+  });
+}
+
 export async function fetchBoardSync(
   gasUrl: string,
   roomCode: string,

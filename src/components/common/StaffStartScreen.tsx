@@ -28,6 +28,7 @@ import {
   fetchPublicStaffList,
   loginUser,
   registerTeacherPin,
+  requestPinReset,
   resolveUserEntry,
 } from '../../services/gasApi';
 import { fetchTtimeTeachers, mergeStaffDirectories } from '../../services/ttimeTeachers';
@@ -63,6 +64,11 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
   const [showPin, setShowPin] = useState(false);
   const [keepLoggedIn, setKeepLoggedIn] = useState(true);
   const [isChangePinOpen, setIsChangePinOpen] = useState(false);
+  const [pinResetBusy, setPinResetBusy] = useState(false);
+  const [pinResetModal, setPinResetModal] = useState<{
+    kind: 'requested' | 'pending' | 'error';
+    message: string;
+  } | null>(null);
   const [noticeMsg, setNoticeMsg] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -565,6 +571,64 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
     void attemptPinSetup(pin, pinConfirm);
   };
 
+  const handleRequestPinReset = async () => {
+    if (pinResetBusy || !selectedUser) return;
+    const currentGasUrl = getStoredGasUrl();
+    if (!currentGasUrl) {
+      setError('먼저 아래의 [GAS 연동 설정]에서 웹 앱 URL을 연결해 주세요.');
+      return;
+    }
+
+    setPinResetBusy(true);
+    setError('');
+    setNoticeMsg('');
+    try {
+      const res = await requestPinReset(currentGasUrl, {
+        userId: selectedUser.userId,
+        name: selectedUser.name,
+      });
+      if (res.ok) {
+        setPinResetModal({
+          kind: 'requested',
+          message:
+            'PIN 번호 초기화 요청이 완료되었습니다. 초기화 승인이 완료되면 메신저로 초기화 완료 메시지를 보내드립니다.',
+        });
+        return;
+      }
+      if (res.alreadyPending) {
+        setPinResetModal({
+          kind: 'pending',
+          message: '이미 초기화 요청이 접수되어 승인 대기 중입니다.',
+        });
+        return;
+      }
+      setPinResetModal({
+        kind: 'error',
+        message: res.message || res.error || 'PIN 번호 초기화 요청에 실패했습니다.',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'PIN 번호 초기화 요청 중 오류가 발생했습니다.';
+      if (/이미 초기화 요청/.test(msg)) {
+        setPinResetModal({
+          kind: 'pending',
+          message: '이미 초기화 요청이 접수되어 승인 대기 중입니다.',
+        });
+      } else if (/action|지원하지 않|알 수 없는/i.test(msg)) {
+        setPinResetModal({
+          kind: 'error',
+          message: '최신 Code.gs 재배포 후 PIN 번호 초기화 요청 기능을 사용할 수 있습니다.',
+        });
+      } else {
+        setPinResetModal({
+          kind: 'error',
+          message: msg,
+        });
+      }
+    } finally {
+      setPinResetBusy(false);
+    }
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-[#0B1120] text-slate-100 overflow-x-hidden">
       <main className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-10">
@@ -912,7 +976,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                   )}
                 </button>
 
-                <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
                   <button
                     type="button"
                     onClick={resetToNameInput}
@@ -922,15 +986,26 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                     <ArrowLeft className="h-3.5 w-3.5" />
                     성함 다시 입력
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsChangePinOpen(true)}
-                    disabled={submitting || isLockedOut}
-                    className="inline-flex items-center gap-1 font-medium text-amber-300/90 hover:text-amber-200 disabled:opacity-45 transition-colors cursor-pointer"
-                  >
-                    <KeyRound className="h-3.5 w-3.5" />
-                    개인 PIN 번호 변경
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => void handleRequestPinReset()}
+                      disabled={submitting || pinResetBusy}
+                      className="inline-flex items-center gap-1 font-semibold text-rose-300 hover:text-rose-200 disabled:opacity-45 transition-colors cursor-pointer"
+                    >
+                      {pinResetBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+                      PIN 번호 초기화
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsChangePinOpen(true)}
+                      disabled={submitting || isLockedOut}
+                      className="inline-flex items-center gap-1 font-medium text-amber-300/90 hover:text-amber-200 disabled:opacity-45 transition-colors cursor-pointer"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      PIN 변경
+                    </button>
+                  </div>
                 </div>
               </form>
             )}
@@ -942,13 +1017,18 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                     <KeyRound className="h-5 w-5" />
                   </div>
                   <h1 className="font-display text-xl font-extrabold text-white break-keep">
-                    {selectedUser.name} 선생님 첫 PIN 등록
+                    {selectedUser.name} 선생님 최초 PIN 번호 등록
                   </h1>
                   <p className="text-xs sm:text-sm text-slate-300 break-keep [text-wrap:balance]">
-                    처음 방문하셨네요! 앞으로 사용할 <strong className="text-white">숫자 4자리 PIN</strong>을 2번 입력해 등록하면 바로 로그인됩니다.
+                    앞으로 사용할 <strong className="text-white">숫자 4자리 PIN</strong>을 2번 입력해 등록하면 바로 로그인됩니다.
                   </p>
-                  {(selectedUser.homeroom || selectedUser.subject) && (
+                  {(selectedUser.role === 'ADMIN' || selectedUser.homeroom || selectedUser.subject || selectedUser.department) && (
                     <div className="flex flex-wrap items-center justify-center gap-1.5 pt-0.5">
+                      {selectedUser.role === 'ADMIN' && (
+                        <span className="rounded-full border border-amber-400/35 bg-amber-400/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-200">
+                          {selectedUser.department ? `${selectedUser.department} · 교감/부장` : '교감/부장'}
+                        </span>
+                      )}
                       {selectedUser.homeroom && (
                         <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200">
                           {formatRoomNameDisplay(selectedUser.homeroom)} 담임
@@ -957,6 +1037,11 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                       {selectedUser.subject && (
                         <span className="rounded-full border border-sky-500/35 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-200">
                           {selectedUser.subject}
+                        </span>
+                      )}
+                      {selectedUser.role === 'TEACHER' && !selectedUser.homeroom && !selectedUser.subject && selectedUser.department && (
+                        <span className="rounded-full border border-sky-500/35 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-200">
+                          {selectedUser.department}
                         </span>
                       )}
                     </div>
@@ -1256,7 +1341,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                 )}
               </button>
 
-              <div className="flex items-center justify-between gap-2 pt-1 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
                 <button
                   type="button"
                   onClick={closeTeacherPinModal}
@@ -1265,17 +1350,78 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                 >
                   닫기
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setIsChangePinOpen(true)}
-                  disabled={submitting || isLockedOut}
-                  className="inline-flex items-center gap-1 font-medium text-amber-300/90 hover:text-amber-200 disabled:opacity-45 transition-colors cursor-pointer"
-                >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  개인 PIN 번호 변경
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => void handleRequestPinReset()}
+                    disabled={submitting || pinResetBusy}
+                    className="inline-flex items-center gap-1 font-semibold text-rose-300 hover:text-rose-200 disabled:opacity-45 transition-colors cursor-pointer"
+                  >
+                    {pinResetBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+                    PIN 번호 초기화
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsChangePinOpen(true)}
+                    disabled={submitting || isLockedOut}
+                    className="inline-flex items-center gap-1 font-medium text-amber-300/90 hover:text-amber-200 disabled:opacity-45 transition-colors cursor-pointer"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    PIN 변경
+                  </button>
+                </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* PIN 번호 초기화 요청 결과 안내 모달 */}
+      {pinResetModal && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pin-reset-result-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPinResetModal(null);
+          }}
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-slate-700 bg-slate-900 p-6 text-center text-slate-100 shadow-2xl space-y-4">
+            <div
+              className={`mx-auto flex h-12 w-12 items-center justify-center rounded-2xl ${
+                pinResetModal.kind === 'requested'
+                  ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/35'
+                  : pinResetModal.kind === 'pending'
+                    ? 'bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/35'
+                    : 'bg-rose-500/15 text-rose-300 ring-1 ring-rose-400/35'
+              }`}
+            >
+              {pinResetModal.kind === 'requested' ? (
+                <CheckCircle2 className="h-6 w-6" />
+              ) : (
+                <AlertTriangle className="h-6 w-6" />
+              )}
+            </div>
+            <div className="space-y-2">
+              <h2 id="pin-reset-result-title" className="font-display text-base font-extrabold text-white">
+                {pinResetModal.kind === 'requested'
+                  ? 'PIN 번호 초기화 요청 완료'
+                  : pinResetModal.kind === 'pending'
+                    ? '승인 대기 중'
+                    : '초기화 요청 안내'}
+              </h2>
+              <p className="text-xs sm:text-sm leading-relaxed text-slate-200 break-keep">
+                {pinResetModal.message}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPinResetModal(null)}
+              className="w-full rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-sky-500 transition-colors cursor-pointer"
+            >
+              확인
+            </button>
           </div>
         </div>
       )}

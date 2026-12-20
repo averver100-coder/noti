@@ -12,6 +12,7 @@ const SHEET_AUDIT = '감사로그';
 const SHEET_USERS = '사용자목록';
 const SHEET_SETTINGS = '시스템설정';
 const SHEET_DEVICES = '기기목록';
+const SHEET_PIN_RESETS = 'PIN초기화요청';
 const PROP_VERSION = 'DATA_VERSION';
 const SESSION_PREFIX = 'SES_';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7일
@@ -140,9 +141,9 @@ function setupSheets() {
     },
     {
       name: SHEET_USERS,
-      headers: ['사용자ID', '이름', '소속/직책', 'PIN번호', '권한등급', '담당호실', '활성여부'],
-      textColumns: [1, 2, 3, 4, 5, 6],
-      widths: [130, 130, 170, 100, 110, 220, 90]
+      headers: ['사용자ID', '이름', '소속/직책', 'PIN번호', '권한등급', '담당호실', '활성여부', 'PIN해시'],
+      textColumns: [1, 2, 3, 4, 5, 6, 8],
+      widths: [130, 130, 170, 100, 110, 220, 90, 260]
     }
   ];
 
@@ -202,9 +203,10 @@ function setupSheets() {
     ]]);
   }
 
-  // 시스템설정 및 기기목록 시트 초기화
+  // 시스템설정, 기기목록, PIN초기화요청 시트 초기화
   ensureSystemSettingsSheet_(ss);
   ensureDevicesSheet_(ss);
+  ensurePinResetsSheet_(ss);
 
   // 기본 시트(Sheet1 등)가 비어있고 위 7개 시트가 존재하면 정리
   const defaultSheet = ss.getSheetByName('시트1') || ss.getSheetByName('Sheet1');
@@ -838,13 +840,121 @@ function filterNoticesForUser_(user, allNotices) {
     .map(serializeNoticeForClient_);
 }
 
-function readUsers_(ss) {
+function ensureUsersPinHashColumn_(ss) {
   const sheet = ss.getSheetByName(SHEET_USERS);
+  if (!sheet) return null;
+  const headerCell = sheet.getRange(1, 8);
+  if (String(headerCell.getValue() || '').trim() === '') {
+    headerCell.setValue('PIN해시')
+      .setBackground('#0F172A')
+      .setFontColor('#FFFFFF')
+      .setFontWeight('bold')
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+    sheet.setColumnWidth(8, 260);
+    const maxRows = Math.max(sheet.getMaxRows(), 500);
+    sheet.getRange(1, 8, maxRows, 1).setNumberFormat('@');
+  }
+  return sheet;
+}
+
+function bytesToHex_(bytes) {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    const v = bytes[i] < 0 ? bytes[i] + 256 : bytes[i];
+    out += ('0' + v.toString(16)).slice(-2);
+  }
+  return out;
+}
+
+function hashPinValue_(pin) {
+  const cleanPin = normalizeText_(pin);
+  const salt = Utilities.getUuid().replace(/-/g, '').slice(0, 16);
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    salt + ':' + cleanPin,
+    Utilities.Charset.UTF_8
+  );
+  return 'sha256$' + salt + '$' + bytesToHex_(digest);
+}
+
+function timingSafeEqual_(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function verifyPinHash_(pin, storedHash) {
+  const raw = normalizeText_(storedHash);
+  if (!raw || raw.indexOf('sha256$') !== 0) return false;
+  const parts = raw.split('$');
+  if (parts.length !== 3) return false;
+  const salt = parts[1];
+  const expectedHex = parts[2];
+  if (!salt || !expectedHex) return false;
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    salt + ':' + normalizeText_(pin),
+    Utilities.Charset.UTF_8
+  );
+  return timingSafeEqual_(bytesToHex_(digest), expectedHex);
+}
+
+function userHasRegisteredCredential_(u) {
+  if (!u) return false;
+  if (u.role === 'SUPER') {
+    return Boolean((u.pinHash && u.pinHash.length > 0) || (u.pin && u.pin.length > 0));
+  }
+  // 교감·부장·담임·일반 교과 선생님 전원은 pinHash 컬럼만 인증 기준으로 사용 (구 임시 비밀번호 무시)
+  return Boolean(u.pinHash && u.pinHash.length > 0);
+}
+
+function verifyUserPinCredential_(u, inputPin) {
+  const cleanInput = normalizeText_(inputPin);
+  if (!u || !cleanInput) return false;
+  if (u.role === 'SUPER') {
+    if (u.pinHash) return verifyPinHash_(cleanInput, u.pinHash);
+    return Boolean(u.pin && timingSafeEqual_(u.pin, cleanInput));
+  }
+  if (!u.pinHash) return false;
+  return verifyPinHash_(cleanInput, u.pinHash);
+}
+
+/**
+ * 선택 실행 유틸: 사용자목록 시트의 비-SUPER 계정에 남아 있는 구 임시 비밀번호(D열)를 일괄 비웁니다.
+ * (실행하지 않아도 비-SUPER 계정은 PIN해시(H열)만으로 인증됩니다.)
+ */
+function clearLegacyStaffPins() {
+  const ss = getSpreadsheet_();
+  const sheet = ensureUsersPinHashColumn_(ss);
+  if (!sheet) return { ok: false, error: '사용자목록 시트를 찾을 수 없습니다.' };
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return { ok: true, cleared: 0 };
+  const values = sheet.getRange(2, 1, lastRow - 1, 5).getValues();
+  let cleared = 0;
+  for (let i = 0; i < values.length; i++) {
+    const role = normalizeRole_(values[i][4]);
+    if (role !== 'SUPER' && String(values[i][3] || '').trim() !== '') {
+      sheet.getRange(i + 2, 4).setNumberFormat('@').setValue('');
+      cleared += 1;
+    }
+  }
+  bumpVersion_();
+  return { ok: true, cleared: cleared };
+}
+
+function readUsers_(ss) {
+  const sheet = ensureUsersPinHashColumn_(ss);
   if (!sheet) return [];
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return [];
 
-  const values = sheet.getRange(2, 1, lastRow - 1, 7).getValues();
+  const values = sheet.getRange(2, 1, lastRow - 1, 8).getValues();
   const users = [];
   for (let i = 0; i < values.length; i++) {
     const userId = normalizeText_(values[i][0]);
@@ -860,7 +970,8 @@ function readUsers_(ss) {
       role: normalizeRole_(values[i][4]),
       assignedRoomsRaw: rawAssigned,
       assignedRooms: parseRoomList_(rawAssigned),
-      active: values[i][6] === '' ? true : toBool_(values[i][6])
+      active: values[i][6] === '' ? true : toBool_(values[i][6]),
+      pinHash: normalizeText_(values[i][7])
     });
   }
   return users;
@@ -989,6 +1100,27 @@ function createSession_(user) {
     expiresAt: nowMs + SESSION_TTL_MS
   }));
   return token;
+}
+
+function revokeUserSessions_(userId) {
+  const cleanUserId = normalizeText_(userId);
+  if (!cleanUserId) return 0;
+  const props = PropertiesService.getScriptProperties();
+  const allProps = props.getProperties();
+  let removed = 0;
+  Object.keys(allProps).forEach(function (k) {
+    if (k.indexOf(SESSION_PREFIX) !== 0) return;
+    try {
+      const parsed = JSON.parse(allProps[k]);
+      if (parsed && parsed.userId === cleanUserId) {
+        props.deleteProperty(k);
+        removed += 1;
+      }
+    } catch (err) {
+      // 파싱 불가 세션 무시
+    }
+  });
+  return removed;
 }
 
 function verifySession_(ss, token, allowedRoles) {
@@ -1385,6 +1517,115 @@ function ensureDevicesSheet_(ss) {
     sheet.getRange(1, 1, Math.max(sheet.getMaxRows(), 500), headers.length).setNumberFormat('@');
   }
   return sheet;
+}
+
+function ensurePinResetsSheet_(ss) {
+  let sheet = ss.getSheetByName(SHEET_PIN_RESETS);
+  const headers = ['요청ID', '사용자ID', '성함', '역할', '소속_담당반', '상태', '요청시각', '처리시각', '처리자'];
+  const widths = [195, 130, 110, 90, 150, 95, 200, 200, 150];
+
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_PIN_RESETS);
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.getRange(1, 1, 1, headers.length)
+      .setBackground('#0F172A')
+      .setFontColor('#FFFFFF')
+      .setFontWeight('bold')
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+    sheet.setRowHeight(1, 34);
+    sheet.setFrozenRows(1);
+    const maxRows = Math.max(sheet.getMaxRows(), 500);
+    sheet.getRange(1, 1, maxRows, headers.length).setNumberFormat('@');
+    widths.forEach(function (w, idx) {
+      sheet.setColumnWidth(idx + 1, w);
+    });
+    return sheet;
+  }
+
+  const firstRow = sheet.getRange(1, 1, 1, headers.length).getValues()[0];
+  let updatedHeader = false;
+  for (let h = 0; h < headers.length; h++) {
+    if (String(firstRow[h] || '').trim() === '') {
+      sheet.getRange(1, h + 1).setValue(headers[h]);
+      updatedHeader = true;
+    }
+  }
+  if (updatedHeader) {
+    sheet.getRange(1, 1, 1, headers.length)
+      .setBackground('#0F172A')
+      .setFontColor('#FFFFFF')
+      .setFontWeight('bold')
+      .setHorizontalAlignment('center')
+      .setVerticalAlignment('middle');
+    sheet.getRange(1, 1, Math.max(sheet.getMaxRows(), 500), headers.length).setNumberFormat('@');
+  }
+  return sheet;
+}
+
+function normalizeIsoOrText_(val) {
+  if (val instanceof Date) {
+    return isNaN(val.getTime()) ? '' : val.toISOString();
+  }
+  return normalizeText_(val);
+}
+
+function readPinResetRequests_(ss) {
+  const sheet = ensurePinResetsSheet_(ss);
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+  const values = sheet.getRange(2, 1, lastRow - 1, 9).getValues();
+  const list = [];
+  for (let i = 0; i < values.length; i++) {
+    const id = normalizeText_(values[i][0]);
+    const userId = normalizeText_(values[i][1]);
+    if (!id || !userId) continue;
+    const rawStatus = normalizeText_(values[i][5]).toUpperCase();
+    const status = (rawStatus === 'DONE' || rawStatus === 'REJECTED') ? rawStatus : 'PENDING';
+    list.push({
+      rowIndex: i + 2,
+      id: id,
+      userId: userId,
+      name: normalizeText_(values[i][2]) || userId,
+      role: normalizeRole_(values[i][3]),
+      targetLabel: normalizeText_(values[i][4]),
+      status: status,
+      requestedAt: normalizeIsoOrText_(values[i][6]),
+      resolvedAt: normalizeIsoOrText_(values[i][7]),
+      resolvedBy: normalizeText_(values[i][8])
+    });
+  }
+  return list;
+}
+
+function serializePinResetRequest_(r) {
+  return {
+    id: r.id,
+    userId: r.userId,
+    name: r.name,
+    role: r.role,
+    targetLabel: r.targetLabel,
+    status: r.status,
+    requestedAt: r.requestedAt,
+    resolvedAt: r.resolvedAt || '',
+    resolvedBy: r.resolvedBy || ''
+  };
+}
+
+function formatUserResetTargetLabel_(u) {
+  const roleLabel =
+    u.role === 'SUPER' ? '최고관리자' : u.role === 'ADMIN' ? '교감/부장' : '교사';
+  const cleanRooms =
+    u.assignedRoomsRaw && u.assignedRoomsRaw.toUpperCase() !== 'ALL'
+      ? u.assignedRoomsRaw
+      : '';
+  if (u.role === 'TEACHER') {
+    if (cleanRooms) return '담임 (' + cleanRooms + ')';
+    if (u.department) return u.department + ' 교과';
+    return '일반 교과';
+  }
+  if (u.department) return roleLabel + ' · ' + u.department;
+  return roleLabel;
 }
 
 function readDevices_(ss, nowMs) {
@@ -1916,7 +2157,7 @@ function doGet(e) {
             role: u.role,
             target: target,
             department: u.department || '',
-            hasPin: Boolean(u.pin && u.pin.length > 0),
+            hasPin: userHasRegisteredCredential_(u),
             source: 'sheet'
           };
         });
@@ -2003,6 +2244,14 @@ function doGet(e) {
       const auditLogs = user.role === 'SUPER' ? readAuditLogs_(ss, 100) : [];
       const usersList = user.role === 'SUPER' ? readUsers_(ss).map(sanitizeUser_) : [];
       const devicesList = user.role === 'SUPER' ? readDevices_(ss, nowMs).map(sanitizeDeviceOutput_) : [];
+      const pinResetRequests = user.role === 'SUPER'
+        ? readPinResetRequests_(ss)
+            .filter(function (r) { return r.status === 'PENDING'; })
+            .sort(function (a, b) {
+              return (Date.parse(b.requestedAt) || 0) - (Date.parse(a.requestedAt) || 0);
+            })
+            .map(serializePinResetRequest_)
+        : [];
       const systemSettings = readSystemSettings_(ss);
 
       return jsonOutput_({
@@ -2016,6 +2265,7 @@ function doGet(e) {
         ackLogs: scopedAckLogs,
         auditLogs: auditLogs,
         users: usersList,
+        pinResetRequests: pinResetRequests,
         systemSettings: systemSettings
       });
     }
@@ -2360,7 +2610,7 @@ function doPost(e) {
           status: 'multiple',
           candidates: matches.map(function (u) {
             const safe = sanitizeUser_(u);
-            safe.hasPin = Boolean(u.pin && u.pin.length > 0);
+            safe.hasPin = userHasRegisteredCredential_(u);
             safe.source = 'sheet';
             return safe;
           })
@@ -2369,7 +2619,7 @@ function doPost(e) {
 
       const target = matches[0];
       const safeUser = sanitizeUser_(target);
-      const hasRegisteredPin = Boolean(target.pin && target.pin.length > 0);
+      const hasRegisteredPin = userHasRegisteredCredential_(target);
       safeUser.hasPin = hasRegisteredPin;
       safeUser.source = 'sheet';
       return jsonOutput_({
@@ -2422,11 +2672,18 @@ function doPost(e) {
       }
 
       if (existing) {
-        if (existing.pin && existing.pin.length > 0) {
+        if (existing.role === 'SUPER') {
+          return jsonOutput_({ ok: false, error: '최고관리자 계정은 하단 자물쇠 메뉴에서 로그인해 주세요.' });
+        }
+        if (userHasRegisteredCredential_(existing)) {
           return jsonOutput_({ ok: false, error: '이미 PIN이 등록된 계정입니다. 기존 PIN 번호로 로그인해 주세요.' });
         }
-        userSheet.getRange(existing.rowIndex, 4).setNumberFormat('@').setValue(pin);
-        existing.pin = pin;
+        const hashedPin = hashPinValue_(pin);
+        userSheet.getRange(existing.rowIndex, 4).setNumberFormat('@').setValue('');
+        userSheet.getRange(existing.rowIndex, 8).setNumberFormat('@').setValue(hashedPin);
+        existing.pin = '';
+        existing.pinHash = hashedPin;
+        clearPinFailures_(resolvePinLockScope_(users, existing.userId, existing.name));
         writeAuditLog_(
           ss,
           formatActorLabel_(existing),
@@ -2434,7 +2691,7 @@ function doPost(e) {
           existing.userId,
           existing.name + (existing.department ? ' (' + existing.department + ')' : ''),
           existing.assignedRoomsRaw || '-',
-          '최초 로그인 화면에서 본인 4자리 PIN 번호 등록'
+          '최초 로그인 화면에서 본인 4자리 PIN 번호 직접 등록 (해시 저장)'
         );
         bumpVersion_();
         const tokenExisting = createSession_(existing);
@@ -2454,16 +2711,19 @@ function doPost(e) {
       const newUserId = buildUniqueTeacherUserId_(users, ttimeMatch.name);
       const dept = ttimeMatch.subject || '';
       const assignedRaw = ttimeMatch.homeroom || '';
+      const newHashedPin = hashPinValue_(pin);
       const nextRow = userSheet.getLastRow() + 1;
       userSheet.getRange(nextRow, 1, 1, 6).setNumberFormat('@');
-      userSheet.getRange(nextRow, 1, 1, 7).setValues([[
+      userSheet.getRange(nextRow, 8).setNumberFormat('@');
+      userSheet.getRange(nextRow, 1, 1, 8).setValues([[
         newUserId,
         ttimeMatch.name,
         dept,
-        pin,
+        '',
         'TEACHER',
         assignedRaw,
-        true
+        true,
+        newHashedPin
       ]]);
 
       const createdUser = {
@@ -2471,7 +2731,8 @@ function doPost(e) {
         userId: newUserId,
         name: ttimeMatch.name,
         department: dept,
-        pin: pin,
+        pin: '',
+        pinHash: newHashedPin,
         role: 'TEACHER',
         assignedRoomsRaw: assignedRaw,
         assignedRooms: parseRoomList_(assignedRaw),
@@ -2521,11 +2782,9 @@ function doPost(e) {
         const u = users[i];
         if (!u.active) continue;
         if (u.role !== 'TEACHER' && u.role !== 'ADMIN' && u.role !== 'SUPER') continue;
-        const effectivePin = u.pin || '2026';
-        if (effectivePin === pin) {
-          matched = u;
-          break;
-        }
+        if (!verifyUserPinCredential_(u, pin)) continue;
+        matched = u;
+        break;
       }
 
       if (!matched) {
@@ -2607,8 +2866,7 @@ function doPost(e) {
         for (let i = 0; i < users.length; i++) {
           const u = users[i];
           if (!u.active) continue;
-          const effectivePin = u.pin || '2026';
-          if (u.userId === cleanUserId && effectivePin === pin) {
+          if (u.userId === cleanUserId && verifyUserPinCredential_(u, pin)) {
             found = u;
             break;
           }
@@ -2618,8 +2876,7 @@ function doPost(e) {
         for (let i = 0; i < users.length; i++) {
           const u = users[i];
           if (!u.active) continue;
-          const effectivePin = u.pin || '2026';
-          if ((u.userId === identifier || u.name === identifier) && effectivePin === pin) {
+          if ((u.userId === identifier || u.name === identifier) && verifyUserPinCredential_(u, pin)) {
             found = u;
             break;
           }
@@ -2647,6 +2904,102 @@ function doPost(e) {
         PropertiesService.getScriptProperties().deleteProperty(SESSION_PREFIX + cleanToken);
       }
       return jsonOutput_({ ok: true });
+    }
+
+    // 0-1-1) PIN 번호 초기화 요청 접수 (공개 엔드포인트, 활성 교직원 명단 검증 + 중복 요청 차단)
+    if (action === 'requestPinReset') {
+      const cleanUserId = normalizeText_(payload.userId);
+      const cleanName = normalizeText_(payload.name);
+
+      if (!cleanUserId && !cleanName) {
+        return jsonOutput_({ ok: false, error: '초기화할 선생님 정보가 없습니다.' });
+      }
+
+      const users = readUsers_(ss);
+      let targetUser = null;
+      if (cleanUserId) {
+        for (let i = 0; i < users.length; i++) {
+          if (users[i].active && users[i].userId === cleanUserId) {
+            targetUser = users[i];
+            break;
+          }
+        }
+      }
+      if (!targetUser && cleanName) {
+        const compactName = cleanName.replace(/\s+/g, '');
+        const matches = users.filter(function (u) {
+          return u.active && u.name.replace(/\s+/g, '') === compactName;
+        });
+        if (matches.length === 1) {
+          targetUser = matches[0];
+        }
+      }
+
+      if (!targetUser) {
+        return jsonOutput_({ ok: false, error: '등록된 교직원 명단에서 찾을 수 없습니다.' });
+      }
+      if (targetUser.role === 'SUPER') {
+        return jsonOutput_({
+          ok: false,
+          error: '최고관리자 계정은 스프레드시트의 사용자목록에서 직접 관리해 주세요.'
+        });
+      }
+      if (!userHasRegisteredCredential_(targetUser)) {
+        return jsonOutput_({
+          ok: false,
+          noPin: true,
+          message: '아직 등록된 PIN 번호가 없습니다. 이름 검색 후 최초 PIN 등록을 진행해 주세요.',
+          error: '아직 등록된 PIN 번호가 없습니다. 이름 검색 후 최초 PIN 등록을 진행해 주세요.'
+        });
+      }
+
+      const sheet = ensurePinResetsSheet_(ss);
+      const existingRequests = readPinResetRequests_(ss);
+      const alreadyPending = existingRequests.some(function (r) {
+        return r.userId === targetUser.userId && r.status === 'PENDING';
+      });
+      if (alreadyPending) {
+        return jsonOutput_({
+          ok: false,
+          alreadyPending: true,
+          message: '이미 초기화 요청이 접수되어 승인 대기 중입니다.',
+          error: '이미 초기화 요청이 접수되어 승인 대기 중입니다.'
+        });
+      }
+
+      const reqId = 'PR-' + Utilities.formatDate(now, 'Asia/Seoul', 'yyyyMMdd-HHmmss') + '-' + Math.floor(100 + Math.random() * 900);
+      const targetLabel = formatUserResetTargetLabel_(targetUser);
+      const nextRow = sheet.getLastRow() + 1;
+      sheet.getRange(nextRow, 1, 1, 9).setNumberFormat('@').setValues([[
+        reqId,
+        targetUser.userId,
+        targetUser.name,
+        targetUser.role,
+        targetLabel,
+        'PENDING',
+        nowIso,
+        '',
+        ''
+      ]]);
+
+      writeAuditLog_(
+        ss,
+        formatActorLabel_(targetUser),
+        'PIN초기화요청',
+        reqId,
+        targetUser.name + (targetUser.department ? ' (' + targetUser.department + ')' : ''),
+        targetLabel,
+        '로그인 화면에서 PIN 번호 초기화 승인 요청 접수'
+      );
+      bumpVersion_();
+
+      return jsonOutput_({
+        ok: true,
+        requestId: reqId,
+        status: 'PENDING',
+        requestedAt: nowIso,
+        message: 'PIN 번호 초기화 요청이 완료되었습니다. 초기화 승인이 완료되면 메신저로 초기화 완료 메시지를 보내드립니다.'
+      });
     }
 
     // 0-2) 전자칠판 확인 완료 로그 기록 (교실 단말기용 공개 엔드포인트)
@@ -2720,7 +3073,10 @@ function doPost(e) {
         if (currentLock.locked) {
           return buildPinLockedResponse_(currentLock);
         }
-        if (currentPin !== (tokenAuth.user.pin || '2026')) {
+        if (!userHasRegisteredCredential_(tokenAuth.user)) {
+          return jsonOutput_({ ok: false, error: '초기화된 계정입니다. 이름 검색 후 최초 PIN 등록을 진행해 주세요.' });
+        }
+        if (!verifyUserPinCredential_(tokenAuth.user, currentPin)) {
           const nextFailure = recordPinFailure_(ss, scopeKey, formatActorLabel_(tokenAuth.user) + ' (PIN 변경)', nowMs);
           return buildPinMismatchResponse_(nextFailure, '현재 PIN 번호가 일치하지 않습니다.');
         }
@@ -2741,7 +3097,7 @@ function doPost(e) {
         for (let i = 0; i < users.length; i++) {
           const u = users[i];
           if (!u.active) continue;
-          if ((u.userId === identifier || u.name === identifier) && (u.pin || '2026') === currentPin) {
+          if ((u.userId === identifier || u.name === identifier) && verifyUserPinCredential_(u, currentPin)) {
             targetUser = u;
             break;
           }
@@ -2753,12 +3109,14 @@ function doPost(e) {
         clearPinFailures_(scopeKey);
       }
 
-      const userSheet = ss.getSheetByName(SHEET_USERS);
+      const userSheet = ensureUsersPinHashColumn_(ss);
       if (!userSheet) {
         return jsonOutput_({ ok: false, error: '사용자목록 시트를 찾을 수 없습니다.' });
       }
 
-      userSheet.getRange(targetUser.rowIndex, 4).setNumberFormat('@').setValue(newPin);
+      const newPinHash = hashPinValue_(newPin);
+      userSheet.getRange(targetUser.rowIndex, 4).setNumberFormat('@').setValue('');
+      userSheet.getRange(targetUser.rowIndex, 8).setNumberFormat('@').setValue(newPinHash);
 
       const targetActor = formatActorLabel_(targetUser);
       writeAuditLog_(
@@ -2784,6 +3142,97 @@ function doPost(e) {
     }
     const currentUser = auth.user;
     const actor = formatActorLabel_(currentUser);
+
+    // 0-9) 최고관리자 전용: PIN 번호 초기화 요청 승인 / 반려
+    if (action === 'approvePinReset' || action === 'rejectPinReset') {
+      if (currentUser.role !== 'SUPER') {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 PIN 초기화 요청을 처리할 수 있습니다.' });
+      }
+      const requestId = normalizeText_(payload.requestId);
+      if (!requestId) {
+        return jsonOutput_({ ok: false, error: '처리할 요청 ID가 없습니다.' });
+      }
+
+      const resetSheet = ensurePinResetsSheet_(ss);
+      const requests = readPinResetRequests_(ss);
+      let targetReq = null;
+      for (let i = 0; i < requests.length; i++) {
+        if (requests[i].id === requestId) {
+          targetReq = requests[i];
+          break;
+        }
+      }
+      if (!targetReq) {
+        return jsonOutput_({ ok: false, error: '해당 PIN 초기화 요청을 찾을 수 없습니다.' });
+      }
+      if (targetReq.status !== 'PENDING') {
+        return jsonOutput_({ ok: false, error: '이미 처리된 요청입니다.' });
+      }
+
+      if (action === 'rejectPinReset') {
+        resetSheet.getRange(targetReq.rowIndex, 6).setNumberFormat('@').setValue('REJECTED');
+        resetSheet.getRange(targetReq.rowIndex, 8, 1, 2).setNumberFormat('@').setValues([[nowIso, actor]]);
+        writeAuditLog_(
+          ss,
+          actor,
+          'PIN초기화반려',
+          requestId,
+          targetReq.name,
+          targetReq.targetLabel,
+          '최고관리자가 PIN 번호 초기화 요청을 반려함'
+        );
+        const rejectVersion = bumpVersion_();
+        return jsonOutput_({
+          ok: true,
+          requestId: requestId,
+          status: 'REJECTED',
+          version: rejectVersion
+        });
+      }
+
+      // approvePinReset: 기존 PIN/비밀번호 비우기 + 잠금 해제 + 기존 세션 폐기 + 요청 DONE 처리
+      const users = readUsers_(ss);
+      const userSheet = ss.getSheetByName(SHEET_USERS);
+      let targetUser = null;
+      for (let uIdx = 0; uIdx < users.length; uIdx++) {
+        if (users[uIdx].userId === targetReq.userId) {
+          targetUser = users[uIdx];
+          break;
+        }
+      }
+      if (!targetUser) {
+        return jsonOutput_({ ok: false, error: '사용자목록에서 해당 선생님을 찾을 수 없습니다.' });
+      }
+      if (targetUser.role === 'SUPER') {
+        return jsonOutput_({ ok: false, error: '최고관리자 계정은 이 경로로 초기화할 수 없습니다.' });
+      }
+
+      userSheet.getRange(targetUser.rowIndex, 4).setNumberFormat('@').setValue('');
+      userSheet.getRange(targetUser.rowIndex, 8).setNumberFormat('@').setValue('');
+      clearPinFailures_(resolvePinLockScope_(users, targetUser.userId, targetUser.name));
+      revokeUserSessions_(targetUser.userId);
+
+      resetSheet.getRange(targetReq.rowIndex, 6).setNumberFormat('@').setValue('DONE');
+      resetSheet.getRange(targetReq.rowIndex, 8, 1, 2).setNumberFormat('@').setValues([[nowIso, actor]]);
+
+      writeAuditLog_(
+        ss,
+        actor,
+        'PIN초기화승인',
+        requestId,
+        targetReq.name,
+        targetReq.targetLabel,
+        '기존 PIN/비밀번호 초기화 완료 (재접속 시 최초 PIN 등록 화면으로 연결)'
+      );
+      const approveVersion = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        requestId: requestId,
+        userId: targetUser.userId,
+        status: 'DONE',
+        version: approveVersion
+      });
+    }
 
     // 1) 새 공지 등록 (즉시 발송 및 예약 발송 지원)
     if (action === 'createNotice') {
@@ -3486,11 +3935,16 @@ function doPost(e) {
       if (!userId || !name) {
         return jsonOutput_({ ok: false, error: '사용자ID와 이름을 모두 입력해 주세요.' });
       }
-      if (pin && !/^\d{4}$/.test(pin)) {
-        return jsonOutput_({ ok: false, error: 'PIN 번호는 숫자 4자리로 입력해 주세요.' });
+      if (pin && !(role === 'SUPER' ? /^\d{4,6}$/.test(pin) : /^\d{4}$/.test(pin))) {
+        return jsonOutput_({
+          ok: false,
+          error: role === 'SUPER'
+            ? '최고관리자 PIN 번호는 숫자 4~6자리로 입력해 주세요.'
+            : 'PIN 번호는 숫자 4자리로 입력해 주세요.'
+        });
       }
 
-      const sheet = ss.getSheetByName(SHEET_USERS);
+      const sheet = ensureUsersPinHashColumn_(ss);
       const users = readUsers_(ss);
       let existing = null;
       for (let i = 0; i < users.length; i++) {
@@ -3508,16 +3962,19 @@ function doPost(e) {
           return jsonOutput_({ ok: false, error: '현재 로그인된 본인의 최고관리자 계정은 비활성화하거나 강등할 수 없습니다.' });
         }
 
-        const nextPin = pin || existing.pin;
+        const nextPinHash = pin ? hashPinValue_(pin) : (existing.pinHash || '');
+        const nextPinCell = pin ? '' : (role === 'SUPER' ? existing.pin : '');
         sheet.getRange(existing.rowIndex, 1, 1, 6).setNumberFormat('@');
-        sheet.getRange(existing.rowIndex, 1, 1, 7).setValues([[
+        sheet.getRange(existing.rowIndex, 8).setNumberFormat('@');
+        sheet.getRange(existing.rowIndex, 1, 1, 8).setValues([[
           userId,
           name,
           department,
-          nextPin,
+          nextPinCell,
           role,
           assignedRooms,
-          active
+          active,
+          nextPinHash
         ]]);
 
         writeAuditLog_(
@@ -3536,20 +3993,23 @@ function doPost(e) {
         if (existing) {
           return jsonOutput_({ ok: false, error: '이미 존재하는 사용자ID입니다: ' + userId });
         }
-        if (!pin) {
-          return jsonOutput_({ ok: false, error: '신규 계정 등록 시 4자리 PIN 번호가 필요합니다.' });
+        if (role === 'SUPER' && !pin) {
+          return jsonOutput_({ ok: false, error: '최고관리자 계정 생성 시 PIN 번호가 필요합니다.' });
         }
 
+        const initialPinHash = pin ? hashPinValue_(pin) : '';
         const nextRow = sheet.getLastRow() + 1;
         sheet.getRange(nextRow, 1, 1, 6).setNumberFormat('@');
-        sheet.getRange(nextRow, 1, 1, 7).setValues([[
+        sheet.getRange(nextRow, 8).setNumberFormat('@');
+        sheet.getRange(nextRow, 1, 1, 8).setValues([[
           userId,
           name,
           department,
-          pin,
+          '',
           role,
           assignedRooms,
-          active
+          active,
+          initialPinHash
         ]]);
 
         writeAuditLog_(
@@ -3559,7 +4019,7 @@ function doPost(e) {
           userId,
           name + (department ? ' (' + department + ')' : ''),
           assignedRooms || '-',
-          '신규 계정 생성 (권한: ' + role + ')'
+          '신규 계정 생성 (권한: ' + role + (initialPinHash ? ' · PIN 지정됨' : ' · 최초 로그인 시 본인 등록') + ')'
         );
 
         const version = bumpVersion_();
