@@ -70,6 +70,7 @@ import type {
 } from '../../types';
 import { formatClockHMS } from '../../utils/date';
 import { canUserManageNotice, canUserViewNotice } from '../../utils/noticePermission';
+import { clearSession } from '../../utils/session';
 import { NoticeOverlay } from '../classroom/NoticeOverlay';
 import { BrandLogo } from '../common/BrandLogo';
 import { ChangePinModal } from '../common/ChangePinModal';
@@ -255,6 +256,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleAuthError = useCallback(
     (err: unknown): boolean => {
       if (err instanceof GasApiError && err.authRequired) {
+        clearSession();
         showToast('error', err.message || '인증 세션이 만료되어 다시 로그인합니다.');
         onLogout();
         return true;

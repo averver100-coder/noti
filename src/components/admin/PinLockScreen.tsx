@@ -51,6 +51,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
   const [identifier, setIdentifier] = useState(() => getStoredLastLoginId());
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
+  const [keepLoggedIn, setKeepLoggedIn] = useState(true);
   const [showHelpGuide, setShowHelpGuide] = useState(false);
   const [isChangePinOpen, setIsChangePinOpen] = useState(false);
   const [pinChangeNotice, setPinChangeNotice] = useState('');
@@ -106,7 +107,7 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
         }
         saveLastLoginId(cleanId);
         resetLockout();
-        onLoginSuccess({ token: res.token, user: res.user });
+        onLoginSuccess({ token: res.token, user: res.user, persist: keepLoggedIn });
       } else {
         setError('로그인 응답을 확인할 수 없습니다.');
       }
@@ -289,6 +290,30 @@ export const PinLockScreen: React.FC<PinLockScreenProps> = ({
                 </button>
               </div>
             </div>
+
+            <label
+              htmlFor="login-keep-signed-in"
+              className="flex items-start gap-2.5 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-300 select-none cursor-pointer hover:border-slate-700 transition-colors"
+            >
+              <input
+                id="login-keep-signed-in"
+                type="checkbox"
+                checked={keepLoggedIn}
+                disabled={submitting || isLockedOut}
+                onChange={(e) => setKeepLoggedIn(e.target.checked)}
+                className={`mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-900 cursor-pointer ${
+                  isHomeroomTrack ? 'accent-emerald-500' : 'accent-sky-500'
+                }`}
+              />
+              <span className="leading-snug break-keep">
+                <span className="font-semibold text-slate-200">로그인 상태 유지 (7일)</span>
+                <span className="mt-0.5 block text-[11px] text-slate-400">
+                  {keepLoggedIn
+                    ? '이 기기에서 7일간 자동 로그인됩니다. (공용 PC에서는 해제)'
+                    : '해제됨 · 브라우저를 닫으면 자동 로그아웃됩니다.'}
+                </span>
+              </span>
+            </label>
 
             {error && !isLockedOut && (
               <p className="text-center text-xs font-medium text-rose-400" role="alert">

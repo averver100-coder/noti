@@ -58,6 +58,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
   const [teacherPinModalOpen, setTeacherPinModalOpen] = useState(false);
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
+  const [keepLoggedIn, setKeepLoggedIn] = useState(true);
   const [isChangePinOpen, setIsChangePinOpen] = useState(false);
   const [noticeMsg, setNoticeMsg] = useState('');
   const [error, setError] = useState('');
@@ -225,6 +226,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
           token: res.token,
           user: res.user,
           portalMode: 'school',
+          persist: true,
         });
         return;
       }
@@ -363,6 +365,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
           token: res.token,
           user: res.user,
           portalMode: 'school',
+          persist: keepLoggedIn,
         });
         return;
       }
@@ -677,6 +680,28 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                   </div>
                 </div>
 
+                <label
+                  htmlFor="staff-start-keep-signed-in"
+                  className="flex items-start gap-2.5 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-300 select-none cursor-pointer hover:border-slate-700 transition-colors"
+                >
+                  <input
+                    id="staff-start-keep-signed-in"
+                    type="checkbox"
+                    checked={keepLoggedIn}
+                    disabled={submitting || isLockedOut}
+                    onChange={(e) => setKeepLoggedIn(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-900 accent-sky-500 cursor-pointer"
+                  />
+                  <span className="leading-snug break-keep">
+                    <span className="font-semibold text-slate-200">로그인 상태 유지 (7일)</span>
+                    <span className="mt-0.5 block text-[11px] text-slate-400">
+                      {keepLoggedIn
+                        ? '이 기기에서 7일간 자동 로그인됩니다. (공용 PC에서는 해제)'
+                        : '해제됨 · 브라우저를 닫으면 자동 로그아웃됩니다.'}
+                    </span>
+                  </span>
+                </label>
+
                 {noticeMsg && (
                   <div className="flex items-start gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200 break-keep">
                     <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
@@ -846,6 +871,28 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                   </button>
                 </div>
               </div>
+
+              <label
+                htmlFor="teacher-modal-keep-signed-in"
+                className="flex items-start gap-2.5 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-300 select-none cursor-pointer hover:border-slate-700 transition-colors"
+              >
+                <input
+                  id="teacher-modal-keep-signed-in"
+                  type="checkbox"
+                  checked={keepLoggedIn}
+                  disabled={submitting || isLockedOut}
+                  onChange={(e) => setKeepLoggedIn(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500 cursor-pointer"
+                />
+                <span className="leading-snug break-keep">
+                  <span className="font-semibold text-slate-200">로그인 상태 유지 (7일)</span>
+                  <span className="mt-0.5 block text-[11px] text-slate-400">
+                    {keepLoggedIn
+                      ? '이 기기에서 7일간 자동 로그인됩니다. (공용 PC에서는 해제)'
+                      : '해제됨 · 브라우저를 닫으면 자동 로그아웃됩니다.'}
+                  </span>
+                </span>
+              </label>
 
               {noticeMsg && (
                 <div className="flex items-start gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200 break-keep">

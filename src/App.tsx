@@ -17,13 +17,13 @@ import {
   getFixedRoom,
   getFixedRoomName,
   getStoredGasUrl,
-  loadStaffSession,
   saveFixedRoom,
-  saveStaffSession,
+  STORAGE_KEYS,
 } from './constants/config';
 import { logoutUser } from './services/gasApi';
 import type { AuthSession, AuthUser } from './types';
 import { formatClassName } from './utils/room';
+import { clearSession, getSavedSession, saveSession } from './utils/session';
 
 type AppViewMode =
   | 'hub'
@@ -77,7 +77,7 @@ function resolveRouteState(): {
   // ?gas= 파라미터가 함께 들어온 경우 초기화 실행
   getStoredGasUrl();
 
-  const savedSession = loadStaffSession();
+  const savedSession = getSavedSession();
   const path = readNormalizedPath();
 
   // 1순위: URL에 ?room=... 파라미터가 있는 경우 → 우선 적용 + localStorage 자동 고정
@@ -210,6 +210,44 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  // 7일 만료 시각 경과 또는 타 탭 로그아웃 감지 시 즉시 세션 정리 후 로그인 화면 복귀
+  useEffect(() => {
+    if (!authSession) return;
+
+    const verifyActiveSession = () => {
+      const latest = getSavedSession();
+      if (!latest) {
+        clearSession();
+        setAuthSession(null);
+        if (viewMode === 'admin' || viewMode === 'homeroom') {
+          navigateBrowserPath('/', true);
+          setViewMode('hub');
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        verifyActiveSession();
+      }
+    };
+
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEYS.STAFF_SESSION || e.key === null) {
+        verifyActiveSession();
+      }
+    };
+
+    window.addEventListener('focus', verifyActiveSession);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('storage', handleStorageChange);
+    return () => {
+      window.removeEventListener('focus', verifyActiveSession);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('storage', handleStorageChange);
+    };
+  }, [authSession, viewMode]);
+
   // 담임선생님 전용 (/my) 전환
   const handleSelectHomeroomTrack = useCallback(() => {
     navigateBrowserPath('/my');
@@ -307,13 +345,15 @@ export default function App() {
 
   // 성함 단일 입력 시작 화면(/)에서 교직원 확인 완료 시 권한에 따라 자동 라우팅
   const handleResolvedStartSession = useCallback((session: AuthSession) => {
-    const scopedSession: AuthSession = { ...session, portalMode: 'school' };
-    saveStaffSession(scopedSession);
-    setAuthSession(scopedSession);
+    const saved = saveSession(
+      { ...session, portalMode: 'school' },
+      { persist: session.persist ?? true },
+    );
+    setAuthSession(saved);
     setActiveRoomCode('');
     setActiveRoomName('');
 
-    if (scopedSession.user.role === 'TEACHER') {
+    if (saved.user.role === 'TEACHER') {
       navigateBrowserPath('/my', true);
       setViewMode('homeroom');
       return;
@@ -325,12 +365,14 @@ export default function App() {
 
   // 일반 트랙(/my, /admin 카드) 로그인 성공 시 권한 및 진입 트랙에 따라 자동 분기
   const handleLoginSuccess = useCallback((session: AuthSession, track: 'my' | 'admin') => {
-    const scopedSession: AuthSession = { ...session, portalMode: 'school' };
-    saveStaffSession(scopedSession);
-    setAuthSession(scopedSession);
+    const saved = saveSession(
+      { ...session, portalMode: 'school' },
+      { persist: session.persist ?? true },
+    );
+    setAuthSession(saved);
 
     // TEACHER 등급은 어떤 경로로 로그인하든 항상 담임 전용(/my) 뷰로 진입
-    if (scopedSession.user.role === 'TEACHER') {
+    if (saved.user.role === 'TEACHER') {
       navigateBrowserPath('/my', true);
       setViewMode('homeroom');
       return;
@@ -350,9 +392,11 @@ export default function App() {
 
   // 푸터 자물쇠 아이콘 → 시스템 최고관리자(SUPER) 전용 인증 성공 시 전체 시스템 관리 화면 진입
   const handleSuperLoginSuccess = useCallback((session: AuthSession) => {
-    const systemSession: AuthSession = { ...session, portalMode: 'system' };
-    saveStaffSession(systemSession);
-    setAuthSession(systemSession);
+    const saved = saveSession(
+      { ...session, portalMode: 'system' },
+      { persist: session.persist ?? true },
+    );
+    setAuthSession(saved);
     setIsSuperAuthModalOpen(false);
     navigateBrowserPath('/admin', true);
     setActiveRoomCode('');
@@ -363,19 +407,20 @@ export default function App() {
   const handleUserUpdated = useCallback((updatedUser: AuthUser) => {
     setAuthSession((prev) => {
       if (!prev) return prev;
-      const next = { ...prev, user: updatedUser };
-      saveStaffSession(next);
-      return next;
+      return saveSession(
+        { ...prev, user: updatedUser },
+        { persist: prev.persist ?? true, preserveExpiresAt: true },
+      );
     });
   }, []);
 
-  // [사용자 변경] / 로그아웃 → 저장된 noti_user 초기화 후 시작 화면(/)으로 복귀
+  // [사용자 변경] / 로그아웃 → localStorage·sessionStorage 세션 즉시 삭제 후 로그인 화면으로 복귀
   const handleLogout = useCallback(() => {
     const gasUrl = getStoredGasUrl();
     if (gasUrl && authSession?.token) {
       void logoutUser(gasUrl, authSession.token);
     }
-    saveStaffSession(null);
+    clearSession();
     setAuthSession(null);
     setActiveRoomCode('');
     setActiveRoomName('');

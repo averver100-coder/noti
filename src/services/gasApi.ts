@@ -84,7 +84,9 @@ async function fetchJsonGet<T>(url: string): Promise<T> {
     });
 
     if (!response.ok) {
-      throw new GasApiError(`서버 응답 오류 (HTTP ${response.status})`);
+      throw new GasApiError(`서버 응답 오류 (HTTP ${response.status})`, {
+        authRequired: response.status === 401 || response.status === 403,
+      });
     }
 
     const text = await response.text();
@@ -154,7 +156,9 @@ async function postJsonGas<T>(baseUrl: string, payload: Record<string, unknown>)
     });
 
     if (!response.ok) {
-      throw new GasApiError(`서버 전송 오류 (HTTP ${response.status})`);
+      throw new GasApiError(`서버 전송 오류 (HTTP ${response.status})`, {
+        authRequired: response.status === 401 || response.status === 403,
+      });
     }
 
     const text = await response.text();

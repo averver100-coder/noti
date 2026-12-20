@@ -17,6 +17,8 @@ export interface AuthSession {
   token: string;
   user: AuthUser;
   portalMode?: 'school' | 'system';
+  expiresAt?: number;
+  persist?: boolean;
 }
 
 export type BuiltInExpirationPreset =

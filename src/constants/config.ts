@@ -1,5 +1,4 @@
 import type {
-  AuthSession,
   AutoExpireSchedule,
   ClassPeriod,
   CustomExpirationPreset,
@@ -725,40 +724,12 @@ export function saveCachedPublicRooms(rooms: PublicRoom[]): void {
   }
 }
 
-export function loadStaffSession(): AuthSession | null {
-  try {
-    let raw = localStorage.getItem(STORAGE_KEYS.STAFF_SESSION);
-    if (!raw) {
-      const legacy = sessionStorage.getItem(STORAGE_KEYS.LEGACY_STAFF_SESSION);
-      if (legacy) {
-        localStorage.setItem(STORAGE_KEYS.STAFF_SESSION, legacy);
-        sessionStorage.removeItem(STORAGE_KEYS.LEGACY_STAFF_SESSION);
-        raw = legacy;
-      }
-    }
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<AuthSession>;
-    if (!parsed || typeof parsed.token !== 'string' || !parsed.token || !parsed.user?.userId) {
-      return null;
-    }
-    return parsed as AuthSession;
-  } catch {
-    return null;
-  }
-}
-
-export function saveStaffSession(session: AuthSession | null): void {
-  try {
-    if (!session) {
-      localStorage.removeItem(STORAGE_KEYS.STAFF_SESSION);
-      sessionStorage.removeItem(STORAGE_KEYS.LEGACY_STAFF_SESSION);
-    } else {
-      localStorage.setItem(STORAGE_KEYS.STAFF_SESSION, JSON.stringify(session));
-    }
-  } catch {
-    // 무시
-  }
-}
+export {
+  SESSION_TTL_MS,
+  clearSession,
+  getSavedSession,
+  saveSession,
+} from '../utils/session';
 
 export function sanitizeStandbyWidgetSettings(
   raw?: Partial<StandbyWidgetSettings> | null,
