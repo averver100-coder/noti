@@ -27,8 +27,10 @@ import {
   fetchPublicRooms,
   fetchPublicStaffList,
   loginUser,
+  registerTeacherPin,
   resolveUserEntry,
 } from '../../services/gasApi';
+import { fetchTtimeTeachers, mergeStaffDirectories } from '../../services/ttimeTeachers';
 import type { AuthSession, PublicStaffEntry, UserEntryCandidate } from '../../types';
 import { filterAndRankStaff } from '../../utils/koreanSearch';
 import { formatRoomNameDisplay } from '../../utils/room';
@@ -43,7 +45,7 @@ interface StaffStartScreenProps {
   onOpenSuperLogin: () => void;
 }
 
-type StepState = 'name' | 'disambiguate' | 'pin';
+type StepState = 'name' | 'disambiguate' | 'pin' | 'pin_setup';
 
 export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
   onResolvedSession,
@@ -57,6 +59,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
   const [selectedUser, setSelectedUser] = useState<UserEntryCandidate | null>(null);
   const [teacherPinModalOpen, setTeacherPinModalOpen] = useState(false);
   const [pin, setPin] = useState('');
+  const [pinConfirm, setPinConfirm] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [keepLoggedIn, setKeepLoggedIn] = useState(true);
   const [isChangePinOpen, setIsChangePinOpen] = useState(false);
@@ -70,6 +73,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const autocompleteRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const pinConfirmInputRef = useRef<HTMLInputElement>(null);
 
   const isPinPromptActive = Boolean(selectedUser && (step === 'pin' || teacherPinModalOpen));
   const {
@@ -95,20 +99,28 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
 
   useEffect(() => {
     const currentGasUrl = getStoredGasUrl();
-    if (!currentGasUrl) return;
-
     let cancelled = false;
-    void fetchPublicStaffList(currentGasUrl)
-      .then((res) => {
-        if (!cancelled && Array.isArray(res.publicStaffList)) {
-          setStaffDirectory(res.publicStaffList);
-        }
-      })
-      .catch(() => {
-        // 목록 조회 실패 시에도 직접 성함 입력 후 시작하기는 정상 동작
-      });
 
-    if (cachedRooms.length === 0) {
+    const loadDirectories = async () => {
+      const [sheetRes, ttimeRes] = await Promise.allSettled([
+        currentGasUrl ? fetchPublicStaffList(currentGasUrl) : Promise.resolve(null),
+        fetchTtimeTeachers(),
+      ]);
+
+      if (cancelled) return;
+
+      const sheetList: PublicStaffEntry[] =
+        sheetRes.status === 'fulfilled' && Array.isArray(sheetRes.value?.publicStaffList)
+          ? sheetRes.value.publicStaffList
+          : [];
+      const ttimeList = ttimeRes.status === 'fulfilled' ? ttimeRes.value : [];
+
+      setStaffDirectory(mergeStaffDirectories(sheetList, ttimeList));
+    };
+
+    void loadDirectories();
+
+    if (currentGasUrl && cachedRooms.length === 0) {
       void fetchPublicRooms(currentGasUrl)
         .then((res) => {
           if (!cancelled && Array.isArray(res.rooms) && res.rooms.length > 0) {
@@ -179,6 +191,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
     setSelectedUser(null);
     setTeacherPinModalOpen(false);
     setPin('');
+    setPinConfirm('');
     setShowPin(false);
     setError('');
     setNoticeMsg('');
@@ -189,6 +202,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
     setTeacherPinModalOpen(false);
     setSelectedUser(null);
     setPin('');
+    setPinConfirm('');
     setShowPin(false);
     setError('');
     setNoticeMsg('');
@@ -205,7 +219,13 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [teacherPinModalOpen, isChangePinOpen, submitting]);
 
-  const handleResolveQuery = async (params: { query?: string; userId?: string }) => {
+  const handleResolveQuery = async (params: {
+    query?: string;
+    userId?: string;
+    source?: 'sheet' | 'ttime';
+    teacherName?: string;
+    fallbackStaff?: PublicStaffEntry;
+  }) => {
     if (submitting) return;
     const currentGasUrl = getStoredGasUrl();
     if (!currentGasUrl) {
@@ -217,7 +237,12 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
     setError('');
     setNoticeMsg('');
     try {
-      const res = await resolveUserEntry(currentGasUrl, params);
+      const res = await resolveUserEntry(currentGasUrl, {
+        query: params.query,
+        userId: params.userId,
+        source: params.source,
+        teacherName: params.teacherName,
+      });
 
       if (res.status === 'authenticated' && res.token && res.user) {
         saveLastLoginId(res.user.name || res.user.userId);
@@ -237,9 +262,32 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
         return;
       }
 
-      if (res.status === 'pin_required' && res.user) {
-        setSelectedUser({ ...res.user, hasPin: true });
+      if (res.status === 'pin_setup_required' && res.user) {
+        setSelectedUser({
+          ...res.user,
+          hasPin: false,
+          subject: res.user.subject || params.fallbackStaff?.subject,
+          homeroom: res.user.homeroom || params.fallbackStaff?.homeroom,
+          source: res.user.source || params.fallbackStaff?.source,
+        });
         setPin('');
+        setPinConfirm('');
+        setShowPin(false);
+        setTeacherPinModalOpen(false);
+        setStep('pin_setup');
+        return;
+      }
+
+      if (res.status === 'pin_required' && res.user) {
+        setSelectedUser({
+          ...res.user,
+          hasPin: true,
+          subject: res.user.subject || params.fallbackStaff?.subject,
+          homeroom: res.user.homeroom || params.fallbackStaff?.homeroom,
+          source: res.user.source || params.fallbackStaff?.source,
+        });
+        setPin('');
+        setPinConfirm('');
         setShowPin(false);
         if (res.user.role === 'TEACHER') {
           setTeacherPinModalOpen(true);
@@ -247,6 +295,30 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
           setTeacherPinModalOpen(false);
           setStep('pin');
         }
+        return;
+      }
+
+      // 쌤타임 교원이지만 구버전 Code.gs 응답으로 not_found가 돌아온 경우 친절한 안내 제공
+      if (params.fallbackStaff?.source === 'ttime') {
+        setSelectedUser({
+          userId: params.fallbackStaff.userId,
+          name: params.fallbackStaff.name,
+          department: params.fallbackStaff.subject || '',
+          role: 'TEACHER',
+          target: params.fallbackStaff.target,
+          assignedRooms: params.fallbackStaff.homeroom ? [params.fallbackStaff.homeroom] : [],
+          assignedRoomsRaw: params.fallbackStaff.homeroom || '',
+          active: true,
+          hasPin: false,
+          subject: params.fallbackStaff.subject,
+          homeroom: params.fallbackStaff.homeroom,
+          source: 'ttime',
+        });
+        setPin('');
+        setPinConfirm('');
+        setShowPin(false);
+        setTeacherPinModalOpen(false);
+        setStep('pin_setup');
         return;
       }
 
@@ -275,7 +347,15 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
     }
     setDropdownOpen(false);
     setHighlightedIndex(-1);
-    void handleResolveQuery({ query: cleanName });
+    const exactLocalMatch = staffDirectory.find(
+      (s) => s.name.replace(/\s+/g, '') === cleanName.replace(/\s+/g, ''),
+    );
+    void handleResolveQuery({
+      query: cleanName,
+      teacherName: exactLocalMatch?.name || cleanName,
+      source: exactLocalMatch?.source,
+      fallbackStaff: exactLocalMatch,
+    });
   };
 
   const handleSelectSuggestion = (staff: PublicStaffEntry) => {
@@ -283,7 +363,21 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
     setDropdownOpen(false);
     setHighlightedIndex(-1);
     setError('');
-    void handleResolveQuery({ userId: staff.userId });
+    if (staff.source === 'ttime') {
+      void handleResolveQuery({
+        query: staff.name,
+        source: 'ttime',
+        teacherName: staff.name,
+        fallbackStaff: staff,
+      });
+    } else {
+      void handleResolveQuery({
+        userId: staff.userId,
+        source: 'sheet',
+        teacherName: staff.name,
+        fallbackStaff: staff,
+      });
+    }
   };
 
   const handleNameInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -395,6 +489,82 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
     void attemptPinVerify(pin);
   };
 
+  const attemptPinSetup = async (firstPin: string, confirmPin: string) => {
+    if (submitting || !selectedUser) return;
+    const currentGasUrl = getStoredGasUrl();
+    if (!currentGasUrl) {
+      setError('먼저 아래의 [GAS 연동 설정]에서 웹 앱 URL을 연결해 주세요.');
+      return;
+    }
+
+    if (!/^\d{4}$/.test(firstPin)) {
+      setError('사용할 PIN 번호 숫자 4자리를 입력해 주세요.');
+      return;
+    }
+    if (firstPin !== confirmPin) {
+      setError('입력한 PIN 번호 4자리가 서로 일치하지 않습니다. 다시 확인해 주세요.');
+      setPinConfirm('');
+      window.setTimeout(() => pinConfirmInputRef.current?.focus(), 0);
+      return;
+    }
+
+    setSubmitting(true);
+    setError('');
+    setNoticeMsg('');
+    try {
+      const res = await registerTeacherPin(currentGasUrl, {
+        userId: selectedUser.userId,
+        name: selectedUser.name,
+        pin: firstPin,
+        pinConfirm: confirmPin,
+      });
+      if (res.ok && res.token && res.user) {
+        resetLockout();
+        saveLastLoginId(res.user.name || res.user.userId);
+        onResolvedSession({
+          token: res.token,
+          user: res.user,
+          portalMode: 'school',
+          persist: keepLoggedIn,
+        });
+        return;
+      }
+      setError(res.error || 'PIN 등록에 실패했습니다.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'PIN 등록 중 오류가 발생했습니다.';
+      if (/action|지원하지 않|알 수 없는/i.test(msg)) {
+        setError('최신 Code.gs 재배포 후 첫 PIN 등록이 가능합니다. 교육정보부에 문의해 주세요.');
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePinSetupFirstChange = (raw: string) => {
+    const digits = raw.replace(/\D/g, '').slice(0, 4);
+    setPin(digits);
+    if (error) setError('');
+    if (digits.length === 4) {
+      window.setTimeout(() => pinConfirmInputRef.current?.focus(), 0);
+    }
+  };
+
+  const handlePinSetupConfirmChange = (raw: string) => {
+    const digits = raw.replace(/\D/g, '').slice(0, 4);
+    setPinConfirm(digits);
+    if (error) setError('');
+    if (digits.length === 4 && pin.length === 4) {
+      void attemptPinSetup(pin, digits);
+    }
+  };
+
+  const handlePinSetupSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void attemptPinSetup(pin, pinConfirm);
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-[#0B1120] text-slate-100 overflow-x-hidden">
       <main className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-10">
@@ -451,7 +621,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                         if (error) setError('');
                       }}
                       onKeyDown={handleNameInputKeyDown}
-                      placeholder="이름, 초성(ㅎㄱㄷ), 반(3-1), 부서명 입력"
+                      placeholder="이름, 초성(ㅎㄱㄷ), 과목, 반(2-8), 부서명 입력"
                       autoFocus
                       autoComplete="off"
                       disabled={submitting}
@@ -488,8 +658,13 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                                 : 'hover:bg-slate-800/85'
                             }`}
                           >
-                            <span className="truncate text-sm">
+                            <span className="flex items-center gap-2 min-w-0 truncate text-sm">
                               {renderHighlightedName(item.staff.name, item.nameMatchRange)}
+                              {item.staff.hasPin === false && (
+                                <span className="shrink-0 rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-bold text-sky-200">
+                                  최초 등록
+                                </span>
+                              )}
                             </span>
                             <span
                               className={`shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-0.5 text-xs font-semibold ${
@@ -757,6 +932,158 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
                     개인 PIN 번호 변경
                   </button>
                 </div>
+              </form>
+            )}
+
+            {step === 'pin_setup' && selectedUser && (
+              <form onSubmit={handlePinSetupSubmit} className="space-y-4">
+                <div className="text-center space-y-2">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/35">
+                    <KeyRound className="h-5 w-5" />
+                  </div>
+                  <h1 className="font-display text-xl font-extrabold text-white break-keep">
+                    {selectedUser.name} 선생님 첫 PIN 등록
+                  </h1>
+                  <p className="text-xs sm:text-sm text-slate-300 break-keep [text-wrap:balance]">
+                    처음 방문하셨네요! 앞으로 사용할 <strong className="text-white">숫자 4자리 PIN</strong>을 2번 입력해 등록하면 바로 로그인됩니다.
+                  </p>
+                  {(selectedUser.homeroom || selectedUser.subject) && (
+                    <div className="flex flex-wrap items-center justify-center gap-1.5 pt-0.5">
+                      {selectedUser.homeroom && (
+                        <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200">
+                          {formatRoomNameDisplay(selectedUser.homeroom)} 담임
+                        </span>
+                      )}
+                      {selectedUser.subject && (
+                        <span className="rounded-full border border-sky-500/35 bg-sky-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-sky-200">
+                          {selectedUser.subject}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="staff-setup-pin"
+                      className="mb-1.5 block text-xs font-semibold text-slate-300"
+                    >
+                      새 PIN 4자리
+                    </label>
+                    <div className="relative">
+                      <KeyRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                      <input
+                        id="staff-setup-pin"
+                        type={showPin ? 'text' : 'password'}
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={4}
+                        value={pin}
+                        onChange={(e) => handlePinSetupFirstChange(e.target.value)}
+                        placeholder="숫자 4자리"
+                        autoFocus
+                        autoComplete="new-password"
+                        disabled={submitting}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-950/90 py-3 pl-10 pr-11 font-mono-tabular text-center text-lg font-bold tracking-[0.45em] text-white placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:opacity-60"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPin((v) => !v)}
+                        aria-label={showPin ? 'PIN 숨기기' : 'PIN 보기'}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:text-slate-200 cursor-pointer"
+                      >
+                        {showPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="staff-setup-pin-confirm"
+                      className="mb-1.5 block text-xs font-semibold text-slate-300"
+                    >
+                      새 PIN 4자리 확인
+                    </label>
+                    <div className="relative">
+                      <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                      <input
+                        id="staff-setup-pin-confirm"
+                        ref={pinConfirmInputRef}
+                        type={showPin ? 'text' : 'password'}
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={4}
+                        value={pinConfirm}
+                        onChange={(e) => handlePinSetupConfirmChange(e.target.value)}
+                        placeholder="같은 숫자 4자리 다시 입력"
+                        autoComplete="new-password"
+                        disabled={submitting}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-950/90 py-3 pl-10 pr-4 font-mono-tabular text-center text-lg font-bold tracking-[0.45em] text-white placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/25 disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <label
+                  htmlFor="staff-setup-keep-signed-in"
+                  className="flex items-start gap-2.5 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-300 select-none cursor-pointer hover:border-slate-700 transition-colors"
+                >
+                  <input
+                    id="staff-setup-keep-signed-in"
+                    type="checkbox"
+                    checked={keepLoggedIn}
+                    disabled={submitting}
+                    onChange={(e) => setKeepLoggedIn(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-900 accent-emerald-500 cursor-pointer"
+                  />
+                  <span className="leading-snug break-keep">
+                    <span className="font-semibold text-slate-200">로그인 상태 유지 (7일)</span>
+                    <span className="mt-0.5 block text-[11px] text-slate-400">
+                      {keepLoggedIn
+                        ? '이 기기에서 7일간 자동 로그인됩니다. (공용 PC에서는 해제)'
+                        : '해제됨 · 브라우저를 닫으면 자동 로그아웃됩니다.'}
+                    </span>
+                  </span>
+                </label>
+
+                {error && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200 break-keep"
+                  >
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting || pin.length !== 4 || pinConfirm.length !== 4}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white shadow-lg shadow-emerald-950/40 hover:bg-emerald-500 disabled:opacity-55 transition-colors cursor-pointer"
+                >
+                  {submitting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>PIN 등록 및 로그인 중...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>PIN 등록하고 시작하기</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={resetToNameInput}
+                  disabled={submitting}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-950/60 py-2.5 text-xs font-semibold text-slate-400 hover:bg-slate-800 hover:text-slate-200 transition-colors cursor-pointer"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  다른 선생님 이름으로 다시 검색
+                </button>
               </form>
             )}
           </section>

@@ -37,6 +37,7 @@ import type {
   AuthSession,
   AuthUser,
   BoardDevice,
+  ClassPeriod,
   ExpirationPreset,
   Notice,
   NoticeType,
@@ -60,6 +61,7 @@ import { ChangePinModal } from '../common/ChangePinModal';
 import { Footer } from '../common/Footer';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { HomeroomPreviewModal } from './HomeroomPreviewModal';
+import { SubjectTeacherView } from './SubjectTeacherView';
 
 interface HomeroomDashboardProps {
   session: AuthSession;
@@ -153,11 +155,17 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
   const [boards, setBoards] = useState<BoardDevice[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [ackLogs, setAckLogs] = useState<AckLog[]>([]);
+  const [classPeriods, setClassPeriods] = useState<ClassPeriod[] | undefined>(undefined);
+  const [ttimeApiUrl, setTtimeApiUrl] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // 일반 교과 선생님 판별: TEACHER 역할이면서 지정된 담당호실(담임반)이 없는 경우
+  const isSubjectTeacher =
+    currentUser.role === 'TEACHER' && currentUser.assignedRooms.length === 0;
 
   // 담당호실 선택 상태 (담당호실이 1개인 일반 담임은 자동 고정, 복수 담당 시 전환 가능)
   const [selectedRoomCode, setSelectedRoomCode] = useState<string>(
@@ -239,6 +247,17 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
       );
       setNotices(scopedNotices);
       setAckLogs(res.ackLogs || []);
+      if (res.systemSettings) {
+        if (Array.isArray(res.systemSettings.classPeriods)) {
+          setClassPeriods(res.systemSettings.classPeriods);
+        }
+        const apiUrl =
+          res.systemSettings.standbyWidgets?.timetable?.apiUrl ||
+          res.systemSettings.ttimeApiUrl;
+        if (apiUrl) {
+          setTtimeApiUrl(apiUrl);
+        }
+      }
       setLastSyncAt(formatClockHMS(new Date()));
       setErrorMsg('');
     } catch (err) {
@@ -485,10 +504,12 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
             <span className="h-4 w-px bg-slate-200 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
               <p className="truncate text-xs font-bold text-slate-900">
-                우리 반 알림판
+                {isSubjectTeacher ? '교과 선생님 알림판' : '우리 반 알림판'}
               </p>
               <p className="truncate text-[11px] text-slate-500">
-                {currentUser.department || '담임 선생님 전용'}
+                {isSubjectTeacher
+                  ? `${currentUser.department || '일반 교과'} · 단기 알림 전용`
+                  : currentUser.department || '담임 선생님 전용'}
               </p>
             </div>
           </div>
@@ -567,6 +588,23 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
           </div>
         )}
 
+        {isSubjectTeacher ? (
+          <SubjectTeacherView
+            gasUrl={gasUrl}
+            authToken={authToken}
+            currentUser={currentUser}
+            boards={boards}
+            notices={notices}
+            classPeriods={classPeriods}
+            ttimeApiUrl={ttimeApiUrl}
+            nowMs={nowMs}
+            onNoticesChanged={setNotices}
+            onReload={loadData}
+            onAuthError={handleAuthError}
+            showToast={showToast}
+          />
+        ) : (
+        <>
         {/* 1. 최상단 우리 반 대형 뱃지 + 우리 반 전자칠판 1:1 연결 상태 카드 */}
         <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -996,6 +1034,8 @@ export const HomeroomDashboard: React.FC<HomeroomDashboardProps> = ({
             </div>
           )}
         </section>
+        </>
+        )}
 
         {/* 하단 앱 설치 버튼 (스마트폰 홈 화면 추가용) */}
         <div className="pt-1">

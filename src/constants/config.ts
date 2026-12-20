@@ -62,7 +62,11 @@ export const STORAGE_KEYS = {
   STANDBY_THEME: 'noti_standby_theme',
   STANDBY_THEME_AUTO: 'noti_standby_theme_auto',
   STANDBY_WIDGETS_OVERRIDE: 'noti_standby_widgets_override',
+  CACHED_TTIME_TEACHERS: 'noti_cached_ttime_teachers',
+  CACHED_TTIME_TEACHER_SCHEDULE: 'noti_cached_ttime_teacher_schedule',
 } as const;
+
+export const DEFAULT_TTIME_TEACHERS_API_URL = 'https://ttime.srider.kr/api/public/teachers';
 
 export const DEFAULT_CLASS_PERIODS: ClassPeriod[] = [
   { label: '1교시', start: '08:50', end: '09:40' },
@@ -433,6 +437,17 @@ export const NOTICE_TYPE_THEMES: Record<NoticeType, NoticeThemeConfig> = {
     softBorder: 'border-emerald-500/40',
     overlayGradient: 'from-emerald-950 via-slate-950 to-slate-950',
     ringColor: 'ring-emerald-500/50',
+  },
+  단기알림: {
+    label: '단기알림',
+    shortDesc: '교과 수업 · 이동수업 보조 알림',
+    accentBg: 'bg-sky-600',
+    accentHover: 'hover:bg-sky-500',
+    accentText: 'text-sky-400',
+    softBg: 'bg-sky-500/15',
+    softBorder: 'border-sky-500/40',
+    overlayGradient: 'from-sky-950 via-slate-950 to-slate-950',
+    ringColor: 'ring-sky-500/50',
   },
 };
 

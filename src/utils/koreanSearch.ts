@@ -149,25 +149,49 @@ export function formatStaffRoleBadge(
   cachedRoomMap: Map<string, string>,
 ): string {
   if (staff.role === 'TEACHER') {
-    const tokens = (staff.target || '')
+    const rawRoomToken = (staff.homeroom || staff.target || '')
       .split(',')
       .map((s) => s.trim())
-      .filter(Boolean);
+      .filter(Boolean)[0];
 
-    if (tokens.length > 0) {
+    const isClassLike =
+      Boolean(staff.homeroom) ||
+      (Boolean(rawRoomToken) &&
+        (cachedRoomMap.has(rawRoomToken) ||
+          Boolean(extractGradeClassNumbers(rawRoomToken)) ||
+          /반|호|담임/.test(rawRoomToken)));
+
+    if (isClassLike && rawRoomToken) {
+      const tokens = (staff.homeroom || staff.target || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
       const firstRaw = cachedRoomMap.get(tokens[0]) || tokens[0];
       const firstDisplay = formatRoomNameDisplay(firstRaw);
       if (firstDisplay) {
-        if (tokens.length > 1) {
-          return `${firstDisplay} 외 ${tokens.length - 1}실 담임`;
+        const roomBadge =
+          tokens.length > 1
+            ? `${firstDisplay} 외 ${tokens.length - 1}실 담임`
+            : /담임/.test(firstDisplay)
+              ? firstDisplay
+              : `${firstDisplay} 담임`;
+        if (staff.subject) {
+          return `${roomBadge} · ${staff.subject}`;
         }
-        return /담임/.test(firstDisplay) ? firstDisplay : `${firstDisplay} 담임`;
+        return roomBadge;
       }
     }
-    return '담임 선생님';
+
+    if (staff.subject) {
+      return staff.subject;
+    }
+    if (staff.department) {
+      return staff.department;
+    }
+    return '교과 선생님';
   }
 
-  const cleanTarget = (staff.target || '').trim();
+  const cleanTarget = (staff.target || staff.department || '').trim();
   return cleanTarget || '학교 관리자';
 }
 
@@ -183,9 +207,13 @@ function buildTargetSearchVariants(
   };
 
   addVariant(staff.target || '');
+  addVariant(staff.department || '');
+  addVariant(staff.subject || '');
+  addVariant(staff.homeroom || '');
   addVariant(badgeLabel);
 
-  const tokens = (staff.target || '')
+  const tokens = [staff.homeroom || '', staff.target || '']
+    .join(',')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);

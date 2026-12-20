@@ -454,10 +454,15 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
     };
   }, [deviceId, roomCode, syncWithServer]);
 
-  // 미확인 활성 공지 필터링 (긴급공지 우선 정렬)
+  // 일반 교과 선생님 단기 알림은 긴급·교감·부장 전체 화면 공지를 덮어쓰지 않고 하단 보조 영역에만 표시
+  const isSecondaryShortNotice = (n: Notice): boolean => n.type === '단기알림';
+
+  // 미확인 활성 공지 필터링 (긴급공지 우선 정렬, 단기알림 제외)
   const unackedNotices = useMemo(() => {
     const ackedSet = new Set(ackedIds);
-    const list = notices.filter((n) => n.active && !ackedSet.has(n.id));
+    const list = notices.filter(
+      (n) => n.active && !isSecondaryShortNotice(n) && !ackedSet.has(n.id),
+    );
     return list.sort((a, b) => {
       if (a.type === '긴급공지' && b.type !== '긴급공지') return -1;
       if (a.type !== '긴급공지' && b.type === '긴급공지') return 1;
@@ -473,9 +478,26 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
     const ackedSet = new Set(ackedIds);
     const nowMs = expiryCheckBucket * 10000;
     return notices
-      .filter((n) => n.active && ackedSet.has(n.id) && !isNoticeExpired(n.expiresAt, nowMs))
+      .filter(
+        (n) =>
+          n.active &&
+          !isSecondaryShortNotice(n) &&
+          ackedSet.has(n.id) &&
+          !isNoticeExpired(n.expiresAt, nowMs),
+      )
       .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
   }, [notices, ackedIds, expiryCheckBucket]);
+
+  // 하단 보조 알림 영역: 일반 교과 선생님이 보낸 유효한 단기 알림 (만료 시 자동 숨김)
+  const activeShortNotices = useMemo(() => {
+    const nowMs = expiryCheckBucket * 10000;
+    return notices
+      .filter(
+        (n) => n.active && isSecondaryShortNotice(n) && !isNoticeExpired(n.expiresAt, nowMs),
+      )
+      .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0))
+      .slice(0, 3);
+  }, [notices, expiryCheckBucket]);
 
   // 새 미확인 공지가 도착하면 열려 있던 다시 보기 목록/오버레이를 즉시 닫아 새 공지를 최우선 표시
   useEffect(() => {
@@ -484,10 +506,13 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
     setReplayingNotice(null);
   }, [currentAlertNotice]);
 
-  // 대기 화면 하단 티커용: 오늘 발송(또는 예약 도래)된 공지 및 일반안내
+  // 대기 화면 하단 티커용: 오늘 발송(또는 예약 도래)된 공지 및 일반안내 (단기알림은 전용 보조 영역에 표시)
   const tickerNotices = useMemo(() => {
     return notices.filter(
-      (n) => n.active && (n.type === '일반안내' || isSameLocalDay(n.scheduledAt || n.createdAt)),
+      (n) =>
+        n.active &&
+        !isSecondaryShortNotice(n) &&
+        (n.type === '일반안내' || isSameLocalDay(n.scheduledAt || n.createdAt)),
     );
   }, [notices]);
 
@@ -944,6 +969,65 @@ export const ClassroomView: React.FC<ClassroomViewProps> = ({
               </div>
             )}
           </section>
+
+        {/* 일반 교과 선생님 단기 알림·이동수업 보조 영역 (만료 시 자동 숨김, 긴급·관리자 공지 비방해) */}
+        {activeShortNotices.length > 0 && (
+          <section
+            aria-label="단기 수업 알림"
+            className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
+          >
+            {activeShortNotices.map((item) => {
+              const expTimeLabel = (() => {
+                const ms = Date.parse(item.expiresAt);
+                if (Number.isNaN(ms)) return '';
+                try {
+                  return new Intl.DateTimeFormat('ko-KR', {
+                    timeZone: 'Asia/Seoul',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: false,
+                  }).format(new Date(ms));
+                } catch {
+                  return '';
+                }
+              })();
+
+              return (
+                <article
+                  key={item.id}
+                  className={`flex flex-col justify-between rounded-xl border border-sky-400/35 bg-sky-950/55 px-4 py-3 text-left backdrop-blur-sm ${
+                    activeShortNotices.length === 1 ? 'sm:col-span-2 lg:col-span-3' : ''
+                  }`}
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="inline-flex items-center gap-1.5 rounded bg-sky-500/25 px-2 py-0.5 font-bold text-sky-200">
+                        <Bell className="h-3 w-3 text-sky-300" />
+                        단기 알림 · 이동수업
+                      </span>
+                      {expTimeLabel && (
+                        <span className="font-mono-tabular text-sky-200/80">
+                          ~ {expTimeLabel} 자동 종료
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="mt-2 text-sm sm:text-base font-bold text-white break-keep">
+                      {item.title}
+                    </h3>
+                    <p className="mt-1 whitespace-pre-wrap text-xs sm:text-sm leading-relaxed text-sky-100/90 break-keep">
+                      {item.content}
+                    </p>
+                  </div>
+                  {item.authorName && (
+                    <p className="mt-2 text-[11px] font-medium text-sky-300/80">
+                      발신: {item.authorName}
+                    </p>
+                  )}
+                </article>
+              );
+            })}
+          </section>
+        )}
 
         {/* 하단 오늘의 일반 안내 티커 */}
         <section aria-label="오늘의 안내 요약" className="mt-6">

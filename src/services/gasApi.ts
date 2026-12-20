@@ -219,12 +219,32 @@ export async function fetchPublicStaffList(gasUrl: string): Promise<PublicStaffL
 
 export async function resolveUserEntry(
   gasUrl: string,
-  params: { query?: string; userId?: string },
+  params: { query?: string; userId?: string; source?: 'sheet' | 'ttime'; teacherName?: string },
 ): Promise<ResolveUserEntryResponse> {
   return postJsonGas<ResolveUserEntryResponse>(gasUrl, {
     action: 'resolveUserEntry',
     ...(params.query ? { query: params.query.trim() } : {}),
     ...(params.userId ? { userId: params.userId.trim() } : {}),
+    ...(params.source ? { source: params.source } : {}),
+    ...(params.teacherName ? { teacherName: params.teacherName.trim() } : {}),
+  });
+}
+
+export async function registerTeacherPin(
+  gasUrl: string,
+  params: {
+    userId?: string;
+    name: string;
+    pin: string;
+    pinConfirm: string;
+  },
+): Promise<LoginResponse> {
+  return postJsonGas<LoginResponse>(gasUrl, {
+    action: 'registerTeacherPin',
+    ...(params.userId ? { userId: params.userId.trim() } : {}),
+    name: params.name.trim(),
+    pin: params.pin.trim(),
+    pinConfirm: params.pinConfirm.trim(),
   });
 }
 
@@ -448,6 +468,25 @@ export async function createNotice(
 ) {
   return postJsonGas<{ ok: boolean; version: string; notice: import('../types').Notice }>(gasUrl, {
     action: 'createNotice',
+    authToken,
+    ...params,
+  });
+}
+
+export async function updateNotice(
+  gasUrl: string,
+  authToken: string,
+  params: {
+    noticeId: string;
+    type?: NoticeType;
+    target: string;
+    title: string;
+    content: string;
+    expiresAt: string;
+  },
+) {
+  return postJsonGas<{ ok: boolean; version: string; notice: import('../types').Notice }>(gasUrl, {
+    action: 'updateNotice',
     authToken,
     ...params,
   });

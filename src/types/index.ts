@@ -1,4 +1,4 @@
-export type NoticeType = '긴급공지' | '분실물' | '대여·반납' | '일반안내';
+export type NoticeType = '긴급공지' | '분실물' | '대여·반납' | '일반안내' | '단기알림';
 
 export type UserRole = 'SUPER' | 'ADMIN' | 'TEACHER';
 
@@ -101,6 +101,7 @@ export type AuditActionType =
   | '공지재발송'
   | '조기종료'
   | '공지재활성화'
+  | '공지수정'
   | '공지삭제'
   | '칠판동기화'
   | '단말기삭제'
@@ -279,16 +280,30 @@ export interface PinLockStatusResponse {
 
 export interface UserEntryCandidate extends AuthUser {
   hasPin: boolean;
+  subject?: string;
+  homeroom?: string;
+  source?: 'sheet' | 'ttime';
 }
 
 export interface ResolveUserEntryResponse {
   ok: boolean;
-  status: 'authenticated' | 'pin_required' | 'multiple' | 'not_found';
+  status: 'authenticated' | 'pin_required' | 'pin_setup_required' | 'multiple' | 'not_found';
   token?: string;
-  user?: AuthUser;
+  user?: AuthUser & {
+    hasPin?: boolean;
+    subject?: string;
+    homeroom?: string;
+    source?: 'sheet' | 'ttime';
+  };
   candidates?: UserEntryCandidate[];
   message?: string;
   error?: string;
+}
+
+export interface TtimeTeacherEntry {
+  name: string;
+  subject: string;
+  homeroom: string;
 }
 
 export interface PublicStaffEntry {
@@ -296,6 +311,11 @@ export interface PublicStaffEntry {
   name: string;
   role: 'TEACHER' | 'ADMIN';
   target: string;
+  department?: string;
+  subject?: string;
+  homeroom?: string;
+  source?: 'sheet' | 'ttime';
+  hasPin?: boolean;
 }
 
 export interface PublicStaffListResponse {

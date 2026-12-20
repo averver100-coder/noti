@@ -329,7 +329,9 @@ export const NoticeHistoryList: React.FC<NoticeHistoryListProps> = ({
                   ? 'text-amber-600'
                   : notice.type === '대여·반납'
                     ? 'text-indigo-600'
-                    : 'text-emerald-600';
+                    : notice.type === '단기알림'
+                      ? 'text-sky-600'
+                      : 'text-emerald-600';
 
             return (
               <article key={notice.id} className="py-5 first:pt-2 last:pb-2">

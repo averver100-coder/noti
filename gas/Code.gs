@@ -45,8 +45,11 @@ const DEFAULT_AUTO_EXPIRE_SCHEDULE_ = {
   fri: '15:30'
 };
 
-// 기본 쌤타임(ttime.srider.kr) 공개 시간표 API 기본 URL
+// 기본 쌤타임(ttime.srider.kr) 공개 시간표·교원 API 기본 URL
 const DEFAULT_TTIME_API_URL_ = 'https://ttime.srider.kr/api/public/timetable';
+const DEFAULT_TTIME_TEACHERS_API_URL_ = 'https://ttime.srider.kr/api/public/teachers';
+const TTIME_TEACHERS_CACHE_KEY_ = 'TTIME_TEACHERS_V1';
+const TTIME_TEACHERS_CACHE_SEC_ = 1800; // 30분 캐시
 
 // 기본 대기 화면 위젯 카드 표시 순서 (좌 -> 중 -> 우)
 const DEFAULT_WIDGET_ORDER_ = 'weather,meal,timetable';
@@ -861,6 +864,79 @@ function readUsers_(ss) {
     });
   }
   return users;
+}
+
+function fetchTtimeTeachersServer_() {
+  const cache = CacheService.getScriptCache();
+  try {
+    const cached = cache.get(TTIME_TEACHERS_CACHE_KEY_);
+    if (cached) {
+      const parsedCached = JSON.parse(cached);
+      if (Array.isArray(parsedCached)) return parsedCached;
+    }
+  } catch (err) {
+    // 캐시 조회 실패 시 직접 호출
+  }
+
+  try {
+    const resp = UrlFetchApp.fetch(DEFAULT_TTIME_TEACHERS_API_URL_, {
+      method: 'get',
+      muteHttpExceptions: true
+    });
+    if (resp.getResponseCode() < 200 || resp.getResponseCode() >= 300) {
+      return [];
+    }
+    const json = JSON.parse(resp.getContentText());
+    const rawList = json && Array.isArray(json.teachers) ? json.teachers : [];
+    const cleaned = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const t = rawList[i];
+      if (!t || typeof t !== 'object') continue;
+      const name = normalizeText_(t.name);
+      if (!name) continue;
+      cleaned.push({
+        name: name,
+        subject: normalizeText_(t.subject),
+        homeroom: normalizeText_(t.homeroom)
+      });
+    }
+    try {
+      cache.put(TTIME_TEACHERS_CACHE_KEY_, JSON.stringify(cleaned), TTIME_TEACHERS_CACHE_SEC_);
+    } catch (cacheErr) {
+      // 캐시 저장 용량 초과 시 무시
+    }
+    return cleaned;
+  } catch (err) {
+    return [];
+  }
+}
+
+function findTtimeTeacherByName_(nameOrId) {
+  const raw = normalizeText_(nameOrId).replace(/^ttime:/, '');
+  if (!raw) return null;
+  const compact = raw.replace(/\s+/g, '');
+  const list = fetchTtimeTeachersServer_();
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (item.name === raw || item.name.replace(/\s+/g, '') === compact) {
+      return item;
+    }
+  }
+  return null;
+}
+
+function buildUniqueTeacherUserId_(existingUsers, teacherName) {
+  const used = {};
+  for (let i = 0; i < existingUsers.length; i++) {
+    used[existingUsers[i].userId] = true;
+  }
+  const base = 'ttime_' + String(teacherName || '').replace(/\s+/g, '');
+  if (!used[base]) return base;
+  let seq = 2;
+  while (used[base + '_' + seq]) {
+    seq += 1;
+  }
+  return base + '_' + seq;
 }
 
 function sanitizeUser_(u) {
@@ -1838,7 +1914,10 @@ function doGet(e) {
             userId: u.userId,
             name: u.name,
             role: u.role,
-            target: target
+            target: target,
+            department: u.department || '',
+            hasPin: Boolean(u.pin && u.pin.length > 0),
+            source: 'sheet'
           };
         });
 
@@ -2244,6 +2323,30 @@ function doPost(e) {
       }
 
       if (matches.length === 0) {
+        const lookupName = normalizeText_(payload.teacherName) || cleanQuery || cleanUserId;
+        const ttimeMatch = findTtimeTeacherByName_(lookupName);
+        if (ttimeMatch) {
+          const homeroomRaw = ttimeMatch.homeroom || '';
+          const homeroomList = homeroomRaw ? parseRoomList_(homeroomRaw) : [];
+          return jsonOutput_({
+            ok: true,
+            status: 'pin_setup_required',
+            user: {
+              userId: 'ttime:' + ttimeMatch.name,
+              name: ttimeMatch.name,
+              department: ttimeMatch.subject || '',
+              role: 'TEACHER',
+              target: homeroomRaw || ttimeMatch.subject || '',
+              assignedRooms: homeroomList,
+              assignedRoomsRaw: homeroomRaw,
+              active: true,
+              hasPin: false,
+              subject: ttimeMatch.subject || '',
+              homeroom: homeroomRaw,
+              source: 'ttime'
+            }
+          });
+        }
         return jsonOutput_({
           ok: true,
           status: 'not_found',
@@ -2258,6 +2361,7 @@ function doPost(e) {
           candidates: matches.map(function (u) {
             const safe = sanitizeUser_(u);
             safe.hasPin = Boolean(u.pin && u.pin.length > 0);
+            safe.source = 'sheet';
             return safe;
           })
         });
@@ -2265,11 +2369,130 @@ function doPost(e) {
 
       const target = matches[0];
       const safeUser = sanitizeUser_(target);
-      safeUser.hasPin = true;
+      const hasRegisteredPin = Boolean(target.pin && target.pin.length > 0);
+      safeUser.hasPin = hasRegisteredPin;
+      safeUser.source = 'sheet';
       return jsonOutput_({
         ok: true,
-        status: 'pin_required',
+        status: hasRegisteredPin ? 'pin_required' : 'pin_setup_required',
         user: safeUser
+      });
+    }
+
+    // 0-0-0) 최초 방문 교직원 4자리 PIN 등록 및 자동 로그인 (기존 PIN 덮어쓰기 차단 + 쌤타임 명단 서버 검증)
+    if (action === 'registerTeacherPin') {
+      const cleanUserId = normalizeText_(payload.userId);
+      const cleanName = normalizeText_(payload.name);
+      const pin = normalizeText_(payload.pin);
+      const pinConfirm = normalizeText_(payload.pinConfirm);
+
+      if (!/^\d{4}$/.test(pin)) {
+        return jsonOutput_({ ok: false, error: 'PIN 번호는 숫자 4자리로 입력해 주세요.' });
+      }
+      if (pin !== pinConfirm) {
+        return jsonOutput_({ ok: false, error: '입력한 PIN 번호 4자리가 서로 일치하지 않습니다.' });
+      }
+
+      const users = readUsers_(ss);
+      const userSheet = ss.getSheetByName(SHEET_USERS);
+      if (!userSheet) {
+        return jsonOutput_({ ok: false, error: '사용자목록 시트를 찾을 수 없습니다.' });
+      }
+
+      let existing = null;
+      if (cleanUserId && cleanUserId.indexOf('ttime:') !== 0) {
+        for (let i = 0; i < users.length; i++) {
+          if (users[i].active && users[i].userId === cleanUserId) {
+            existing = users[i];
+            break;
+          }
+        }
+      }
+      if (!existing && cleanName) {
+        const compactName = cleanName.replace(/\s+/g, '');
+        const byName = users.filter(function (u) {
+          return u.active && u.name.replace(/\s+/g, '') === compactName;
+        });
+        if (byName.length > 1) {
+          return jsonOutput_({ ok: false, error: '동명이인이 등록되어 있습니다. 본인 계정을 다시 선택해 주세요.' });
+        }
+        if (byName.length === 1) {
+          existing = byName[0];
+        }
+      }
+
+      if (existing) {
+        if (existing.pin && existing.pin.length > 0) {
+          return jsonOutput_({ ok: false, error: '이미 PIN이 등록된 계정입니다. 기존 PIN 번호로 로그인해 주세요.' });
+        }
+        userSheet.getRange(existing.rowIndex, 4).setNumberFormat('@').setValue(pin);
+        existing.pin = pin;
+        writeAuditLog_(
+          ss,
+          formatActorLabel_(existing),
+          'PIN등록',
+          existing.userId,
+          existing.name + (existing.department ? ' (' + existing.department + ')' : ''),
+          existing.assignedRoomsRaw || '-',
+          '최초 로그인 화면에서 본인 4자리 PIN 번호 등록'
+        );
+        bumpVersion_();
+        const tokenExisting = createSession_(existing);
+        return jsonOutput_({
+          ok: true,
+          token: tokenExisting,
+          user: sanitizeUser_(existing)
+        });
+      }
+
+      // 신규 일반 교원: 반드시 쌤타임 공개 교원 API 명단으로 서버 검증 후 TEACHER 권한으로만 생성
+      const ttimeMatch = findTtimeTeacherByName_(cleanName || cleanUserId);
+      if (!ttimeMatch) {
+        return jsonOutput_({ ok: false, error: '쌤타임 교원 명단에서 확인할 수 없는 사용자입니다. 교육정보부에 문의해 주세요.' });
+      }
+
+      const newUserId = buildUniqueTeacherUserId_(users, ttimeMatch.name);
+      const dept = ttimeMatch.subject || '';
+      const assignedRaw = ttimeMatch.homeroom || '';
+      const nextRow = userSheet.getLastRow() + 1;
+      userSheet.getRange(nextRow, 1, 1, 6).setNumberFormat('@');
+      userSheet.getRange(nextRow, 1, 1, 7).setValues([[
+        newUserId,
+        ttimeMatch.name,
+        dept,
+        pin,
+        'TEACHER',
+        assignedRaw,
+        true
+      ]]);
+
+      const createdUser = {
+        rowIndex: nextRow,
+        userId: newUserId,
+        name: ttimeMatch.name,
+        department: dept,
+        pin: pin,
+        role: 'TEACHER',
+        assignedRoomsRaw: assignedRaw,
+        assignedRooms: parseRoomList_(assignedRaw),
+        active: true
+      };
+
+      writeAuditLog_(
+        ss,
+        formatActorLabel_(createdUser),
+        'PIN등록',
+        newUserId,
+        createdUser.name + (dept ? ' (' + dept + ')' : ''),
+        assignedRaw || '-',
+        '쌤타임 교원 명단 연동 최초 가입 및 4자리 PIN 등록'
+      );
+      bumpVersion_();
+      const tokenNew = createSession_(createdUser);
+      return jsonOutput_({
+        ok: true,
+        token: tokenNew,
+        user: sanitizeUser_(createdUser)
       });
     }
 
@@ -2564,16 +2787,21 @@ function doPost(e) {
 
     // 1) 새 공지 등록 (즉시 발송 및 예약 발송 지원)
     if (action === 'createNotice') {
-      const type = normalizeText_(payload.type) || '일반안내';
-      const target = normalizeText_(payload.target) || 'ALL';
+      const requestedType = normalizeText_(payload.type) || '일반안내';
+      let type = requestedType;
+      let target = normalizeText_(payload.target) || 'ALL';
       const title = normalizeText_(payload.title);
       const content = String(payload.content || '').trim();
-      const expiresAt = normalizeText_(payload.expiresAt);
+      let expiresAt = normalizeText_(payload.expiresAt);
       const scheduledAtRaw = normalizeText_(payload.scheduledAt);
 
       if (!title || !content) {
         return jsonOutput_({ ok: false, error: '제목과 내용을 모두 입력해 주세요.' });
       }
+
+      const kstTodayStr = Utilities.formatDate(now, 'Asia/Seoul', 'yyyy-MM-dd');
+      const kstEndOfDayMs = Date.parse(kstTodayStr + 'T23:59:59.999+09:00');
+      const isSubjectTeacher = currentUser.role === 'TEACHER' && currentUser.assignedRooms.length === 0;
 
       let scheduledAt = '';
       if (scheduledAtRaw) {
@@ -2585,6 +2813,9 @@ function doPost(e) {
         if (schedMs < now.getTime() - 60 * 1000) {
           return jsonOutput_({ ok: false, error: '과거 시각으로는 예약 발송을 등록할 수 없습니다.' });
         }
+        if (isSubjectTeacher && schedMs > kstEndOfDayMs) {
+          return jsonOutput_({ ok: false, error: '일반 교과 선생님의 단기 알림은 오늘 하루 안에서만 등록할 수 있습니다.' });
+        }
         scheduledAt = new Date(schedMs).toISOString();
         if (expiresAt) {
           const expMs = Date.parse(expiresAt);
@@ -2594,26 +2825,50 @@ function doPost(e) {
         }
       }
 
-      // TEACHER 권한 제약 검사
+      // TEACHER 권한 제약 검사 (일반 교과 선생님 vs 담임 선생님)
       if (currentUser.role === 'TEACHER') {
-        if (type === '긴급공지') {
+        if (requestedType === '긴급공지') {
           return jsonOutput_({ ok: false, error: '담임/일반교사 권한으로는 긴급공지를 발송할 수 없습니다.' });
         }
         if (target.toUpperCase() === 'ALL') {
           return jsonOutput_({ ok: false, error: '담임/일반교사 권한으로는 전체 교실 일괄 발송이 불가합니다.' });
         }
         const targetRooms = parseRoomList_(target);
-        if (targetRooms.length === 0 || currentUser.assignedRooms.length === 0) {
-          return jsonOutput_({ ok: false, error: '지정된 담당호실이 없어 공지를 발송할 수 없습니다.' });
-        }
-        const unauthorizedRoom = targetRooms.some(function (roomCode) {
-          return currentUser.assignedRooms.indexOf(roomCode) === -1;
-        });
-        if (unauthorizedRoom) {
-          return jsonOutput_({
-            ok: false,
-            error: '담당호실(' + currentUser.assignedRooms.join(', ') + ')로만 공지를 발송할 수 있습니다.'
+        if (isSubjectTeacher) {
+          // 일반 교과 선생님: 1~2개 학급 한정, 단기알림 유형 강제, 당일 만료 강제
+          if (targetRooms.length === 0) {
+            return jsonOutput_({ ok: false, error: '알림을 보낼 학급을 1~2개 선택해 주세요.' });
+          }
+          if (targetRooms.length > 2) {
+            return jsonOutput_({ ok: false, error: '일반 교과 선생님 권한으로는 한 번에 최대 2개 학급까지만 발송할 수 있습니다.' });
+          }
+          if (!expiresAt) {
+            return jsonOutput_({ ok: false, error: '단기 알림은 만료 시각(이번 교시만 또는 오늘 하루만)을 지정해야 합니다.' });
+          }
+          const expMs = Date.parse(expiresAt);
+          if (isNaN(expMs) || expMs <= now.getTime()) {
+            return jsonOutput_({ ok: false, error: '올바른 만료 시각을 선택해 주세요.' });
+          }
+          if (expMs > kstEndOfDayMs) {
+            return jsonOutput_({ ok: false, error: '일반 교과 선생님의 단기 알림은 오늘 하루(23:59) 이내로만 설정할 수 있습니다.' });
+          }
+          type = '단기알림';
+          target = targetRooms.join(',');
+          expiresAt = new Date(expMs).toISOString();
+        } else {
+          // 담임 선생님: 기존 담당호실 제약 그대로 유지
+          if (targetRooms.length === 0) {
+            return jsonOutput_({ ok: false, error: '지정된 담당호실이 없어 공지를 발송할 수 없습니다.' });
+          }
+          const unauthorizedRoom = targetRooms.some(function (roomCode) {
+            return currentUser.assignedRooms.indexOf(roomCode) === -1;
           });
+          if (unauthorizedRoom) {
+            return jsonOutput_({
+              ok: false,
+              error: '담당호실(' + currentUser.assignedRooms.join(', ') + ')로만 공지를 발송할 수 있습니다.'
+            });
+          }
         }
       }
 
@@ -2658,6 +2913,128 @@ function doPost(e) {
           authorId: currentUser.userId,
           authorName: actor,
           scheduledAt: scheduledAt
+        }
+      });
+    }
+
+    // 1-2) 본인 작성 공지 제자리 수정 (최고관리자는 전체 수정 가능, 비-SUPER는 본인 공지만)
+    if (action === 'updateNotice') {
+      const noticeId = normalizeText_(payload.noticeId);
+      const title = normalizeText_(payload.title);
+      const content = String(payload.content || '').trim();
+      let target = normalizeText_(payload.target);
+      let expiresAt = normalizeText_(payload.expiresAt);
+      const requestedType = normalizeText_(payload.type);
+
+      if (!noticeId) {
+        return jsonOutput_({ ok: false, error: '수정할 공지 ID가 없습니다.' });
+      }
+      if (!title || !content) {
+        return jsonOutput_({ ok: false, error: '제목과 내용을 모두 입력해 주세요.' });
+      }
+
+      const sheet = ss.getSheetByName(SHEET_NOTICES);
+      const notices = readNotices_(ss);
+      let targetNotice = null;
+      for (let i = 0; i < notices.length; i++) {
+        if (notices[i].id === noticeId) {
+          targetNotice = notices[i];
+          break;
+        }
+      }
+
+      if (!targetNotice) {
+        return jsonOutput_({ ok: false, error: '해당 공지ID를 찾을 수 없습니다: ' + noticeId });
+      }
+
+      if (!canUserManageNotice_(currentUser, targetNotice)) {
+        return jsonOutput_({ ok: false, error: '본인이 작성한 공지사항만 수정할 수 있습니다.' });
+      }
+
+      let type = requestedType || targetNotice.type || '일반안내';
+      if (!target) {
+        target = targetNotice.target;
+      }
+
+      const kstTodayStr = Utilities.formatDate(now, 'Asia/Seoul', 'yyyy-MM-dd');
+      const kstEndOfDayMs = Date.parse(kstTodayStr + 'T23:59:59.999+09:00');
+      const isSubjectTeacher = currentUser.role === 'TEACHER' && currentUser.assignedRooms.length === 0;
+
+      if (currentUser.role === 'TEACHER') {
+        if (type === '긴급공지') {
+          return jsonOutput_({ ok: false, error: '담임/일반교사 권한으로는 긴급공지로 수정할 수 없습니다.' });
+        }
+        if (target.toUpperCase() === 'ALL') {
+          return jsonOutput_({ ok: false, error: '담임/일반교사 권한으로는 전체 교실 공지로 수정할 수 없습니다.' });
+        }
+        const targetRooms = parseRoomList_(target);
+        if (isSubjectTeacher) {
+          if (targetRooms.length === 0) {
+            return jsonOutput_({ ok: false, error: '알림을 보낼 학급을 1~2개 선택해 주세요.' });
+          }
+          if (targetRooms.length > 2) {
+            return jsonOutput_({ ok: false, error: '일반 교과 선생님 권한으로는 한 번에 최대 2개 학급까지만 지정할 수 있습니다.' });
+          }
+          if (!expiresAt) {
+            return jsonOutput_({ ok: false, error: '단기 알림은 만료 시각을 지정해야 합니다.' });
+          }
+          const expMs = Date.parse(expiresAt);
+          if (isNaN(expMs) || expMs <= now.getTime()) {
+            return jsonOutput_({ ok: false, error: '올바른 만료 시각을 선택해 주세요.' });
+          }
+          if (expMs > kstEndOfDayMs) {
+            return jsonOutput_({ ok: false, error: '일반 교과 선생님의 단기 알림은 오늘 하루(23:59) 이내로만 설정할 수 있습니다.' });
+          }
+          type = '단기알림';
+          target = targetRooms.join(',');
+          expiresAt = new Date(expMs).toISOString();
+        } else {
+          if (targetRooms.length === 0) {
+            return jsonOutput_({ ok: false, error: '지정된 담당호실이 없습니다.' });
+          }
+          const unauthorizedRoom = targetRooms.some(function (roomCode) {
+            return currentUser.assignedRooms.indexOf(roomCode) === -1;
+          });
+          if (unauthorizedRoom) {
+            return jsonOutput_({
+              ok: false,
+              error: '담당호실(' + currentUser.assignedRooms.join(', ') + ')로만 수정할 수 있습니다.'
+            });
+          }
+        }
+      }
+
+      sheet.getRange(targetNotice.rowIndex, 2, 1, 4).setNumberFormat('@').setValues([[type, target, title, content]]);
+      sheet.getRange(targetNotice.rowIndex, 7).setNumberFormat('@').setValue(expiresAt);
+      sheet.getRange(targetNotice.rowIndex, 9).setNumberFormat('@').setValue(nowIso);
+
+      writeAuditLog_(
+        ss,
+        actor,
+        '공지수정',
+        noticeId,
+        title,
+        target,
+        '유형: ' + type + ' · 만료: ' + (expiresAt ? formatKstDateTime_(expiresAt) : '수동 종료 시까지')
+      );
+
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        version: version,
+        notice: {
+          id: noticeId,
+          type: type,
+          target: target,
+          title: title,
+          content: content,
+          createdAt: targetNotice.createdAt,
+          expiresAt: expiresAt,
+          active: targetNotice.active,
+          updatedAt: nowIso,
+          authorId: targetNotice.authorId,
+          authorName: targetNotice.authorName,
+          scheduledAt: targetNotice.scheduledAt
         }
       });
     }
@@ -2731,19 +3108,31 @@ function doPost(e) {
       }
 
       if (mode === 'resend') {
+        const isSubjectTeacher = currentUser.role === 'TEACHER' && currentUser.assignedRooms.length === 0;
+        const kstTodayStr = Utilities.formatDate(now, 'Asia/Seoul', 'yyyy-MM-dd');
+        const kstEndOfDayMs = Date.parse(kstTodayStr + 'T23:59:59.999+09:00');
         if (currentUser.role === 'TEACHER') {
           if (targetNotice.type === '긴급공지' || targetNotice.target.toUpperCase() === 'ALL') {
             return jsonOutput_({ ok: false, error: '현재 권한으로 재발송할 수 없는 공지입니다.' });
           }
           const resendTargets = parseRoomList_(targetNotice.target);
-          if (resendTargets.some(function (rc) { return currentUser.assignedRooms.indexOf(rc) === -1; })) {
+          if (isSubjectTeacher) {
+            if (resendTargets.length === 0 || resendTargets.length > 2) {
+              return jsonOutput_({ ok: false, error: '일반 교과 선생님 권한으로는 1~2개 학급 단기 알림만 재발송할 수 있습니다.' });
+            }
+          } else if (resendTargets.some(function (rc) { return currentUser.assignedRooms.indexOf(rc) === -1; })) {
             return jsonOutput_({ ok: false, error: '담당호실 범위를 벗어난 공지는 재발송할 수 없습니다.' });
           }
         }
 
         const newId = 'N-' + Utilities.formatDate(now, 'Asia/Seoul', 'yyyyMMdd-HHmmss') + '-' + Math.floor(100 + Math.random() * 900);
         let newExpiresAt = targetNotice.expiresAt;
-        if (newExpiresAt) {
+        if (isSubjectTeacher) {
+          const expMs = newExpiresAt ? Date.parse(newExpiresAt) : NaN;
+          if (isNaN(expMs) || expMs <= now.getTime() || expMs > kstEndOfDayMs) {
+            newExpiresAt = new Date(kstEndOfDayMs).toISOString();
+          }
+        } else if (newExpiresAt) {
           const expMs = Date.parse(newExpiresAt);
           if (!isNaN(expMs) && expMs <= now.getTime()) {
             newExpiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();

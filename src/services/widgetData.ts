@@ -622,6 +622,13 @@ export interface TimetablePeriodItem {
   subject: string;
   teacher: string;
   room?: string;
+  isMoving?: boolean;
+}
+
+export interface MovingClassInfo {
+  location: string;
+  isInferredLocation: boolean;
+  cleanSubject: string;
 }
 
 export interface TtimeTimetableResult {
@@ -733,10 +740,139 @@ function parseSinglePeriodEntry(entry: unknown, index?: number): TimetablePeriod
     '';
   const teacher = String(rawTeacher || '').trim();
 
-  const rawRoom = obj.room ?? obj.roomName ?? obj.classroom ?? obj.location ?? obj['교실'] ?? '';
+  const rawRoom =
+    obj.room ??
+    obj.roomName ??
+    obj.classroom ??
+    obj.location ??
+    obj.place ??
+    obj.moveLocation ??
+    obj.movingRoom ??
+    obj.specialRoom ??
+    obj['교실'] ??
+    obj['장소'] ??
+    obj['이동교실'] ??
+    obj['특별실'] ??
+    obj['실명'] ??
+    '';
   const room = String(rawRoom || '').trim() || undefined;
 
-  return { period, subject, teacher, room };
+  const rawMovingFlag =
+    obj.isMoving ?? obj.isMove ?? obj.moveClass ?? obj.moving ?? obj['이동수업'];
+  const isMoving =
+    typeof rawMovingFlag === 'boolean'
+      ? rawMovingFlag
+      : typeof rawMovingFlag === 'string'
+        ? /^(true|1|y|yes|이동)$/i.test(rawMovingFlag.trim())
+        : undefined;
+
+  return { period, subject, teacher, room, ...(isMoving !== undefined ? { isMoving } : {}) };
+}
+
+function normalizeRoomToken(raw?: string): string {
+  return String(raw || '')
+    .replace(/학년|반|호실|교실/g, '')
+    .replace(/[\s\-_]/g, '')
+    .toLowerCase();
+}
+
+const FACILITY_HINT_PATTERN = /(실|관|장|동|터|홀|센터|층|호|랩|lab|room|gym|강당|도서관)/i;
+
+const MOVING_SUBJECT_RULES: ReadonlyArray<{ pattern: RegExp; defaultPlace: string }> = [
+  { pattern: /(체육|스포츠|운동)/i, defaultPlace: '체육관 · 운동장' },
+  { pattern: /(음악|합창|합주|기악|연주|성악)/i, defaultPlace: '음악실' },
+  { pattern: /(미술|조소|드로잉|회화|판화|공예|디자인)/i, defaultPlace: '미술실' },
+  { pattern: /(제빵|제과)/i, defaultPlace: '제과제빵실' },
+  { pattern: /(바리스타|카페|음료)/i, defaultPlace: '바리스타실' },
+  { pattern: /(조리|요리|외식|한식|양식|중식|일식)/i, defaultPlace: '조리실습실' },
+  {
+    pattern: /(프로그래밍|코딩|소프트웨어|네트워크|데이터|인공지능|컴퓨터|정보처리|웹개발|앱개발)/i,
+    defaultPlace: '전산 · 실습실',
+  },
+  {
+    pattern: /(쓰리디|\b3d\b|애니메이션|영상|미디어|방송|촬영|편집)/i,
+    defaultPlace: '미디어 · 실습실',
+  },
+  { pattern: /(실험|실습)/i, defaultPlace: '특별 · 실습실' },
+  { pattern: /(무용|댄스|연극|뮤지컬)/i, defaultPlace: '다목적실' },
+  { pattern: /(도서관|독서)/i, defaultPlace: '도서관' },
+];
+
+export function detectMovingClassInfo(
+  item: TimetablePeriodItem,
+  currentRoomCode?: string,
+  currentRoomName?: string,
+): MovingClassInfo | null {
+  if (item.isMoving === false) {
+    return null;
+  }
+
+  const normalizedCode = normalizeRoomToken(currentRoomCode);
+  const normalizedName = normalizeRoomToken(currentRoomName);
+
+  // 1) API가 명시적으로 room/location을 내려준 경우 최우선 사용
+  if (item.room) {
+    const normalizedItemRoom = normalizeRoomToken(item.room);
+    const isSameHomeroom =
+      normalizedItemRoom &&
+      ((normalizedCode && normalizedItemRoom === normalizedCode) ||
+        (normalizedName && normalizedItemRoom === normalizedName));
+    if (!isSameHomeroom) {
+      return {
+        location: item.room,
+        isInferredLocation: false,
+        cleanSubject: item.subject,
+      };
+    }
+    if (!item.isMoving) {
+      return null;
+    }
+  }
+
+  // 2) 과목명 내 대괄호·소괄호 장소 표기 감지 (예: "체육 [강당]", "음악(음악실1)")
+  const bracketMatch = /^(.+?)\s*[\[(]([^\]()]+)[\])]\s*$/.exec(item.subject);
+  if (bracketMatch) {
+    const candidatePlace = bracketMatch[2].trim();
+    if (
+      candidatePlace &&
+      (FACILITY_HINT_PATTERN.test(candidatePlace) || /^\d+\s*-\s*\d+$/.test(candidatePlace))
+    ) {
+      const normalizedPlace = normalizeRoomToken(candidatePlace);
+      const isSameHomeroom =
+        normalizedPlace &&
+        ((normalizedCode && normalizedPlace === normalizedCode) ||
+          (normalizedName && normalizedPlace === normalizedName));
+      if (!isSameHomeroom) {
+        return {
+          location: candidatePlace,
+          isInferredLocation: false,
+          cleanSubject: bracketMatch[1].trim(),
+        };
+      }
+    }
+  }
+
+  // 3) API가 isMoving: true를 명시했지만 장소명이 비어 있는 경우
+  if (item.isMoving === true) {
+    return {
+      location: '특별실 이동',
+      isInferredLocation: true,
+      cleanSubject: item.subject,
+    };
+  }
+
+  // 4) 일반 교과 vs 실습/예체능/특별실 과목 휴리스틱 (API에 장소 필드가 없을 때 폴백)
+  for (const rule of MOVING_SUBJECT_RULES) {
+    if (rule.pattern.test(item.subject)) {
+      return {
+        location: rule.defaultPlace,
+        isInferredLocation: true,
+        cleanSubject: item.subject,
+      };
+    }
+  }
+
+  return null;
 }
 
 export function formatTeacherHonorific(rawTeacher?: string): string {
