@@ -23,6 +23,24 @@ const PIN_MAX_FAILURES = 5;
 const PIN_LOCKOUT_MS = 10 * 60 * 1000; // 10분 (600초)
 const PIN_LOCKED_MESSAGE_ = 'PIN 입력 오류가 5회 누적되어 10분간 입력이 제한됩니다.';
 
+// 로그인 전(세션 토큰 없이) 호출을 허용하는 공개 POST 액션 화이트리스트
+const PUBLIC_POST_ACTIONS_ = {
+  resolveUserEntry: true,
+  registerTeacherPin: true,
+  registerPin: true,
+  setupPin: true,
+  setInitialPin: true,
+  verifyClassSetupPin: true,
+  registerDevice: true,
+  login: true,
+  verifyPin: true,
+  loginByPin: true,
+  logout: true,
+  requestPinReset: true,
+  ackNotice: true,
+  changePin: true
+};
+
 // 온라인 판정 기준 시간 (밀리초): 90초 이내 접속 시 온라인
 const ONLINE_THRESHOLD_MS = 90 * 1000;
 
@@ -930,7 +948,7 @@ function verifyUserPinCredential_(u, inputPin) {
  * (실행하지 않아도 비-SUPER 계정은 PIN해시(H열)만으로 인증됩니다.)
  */
 function clearLegacyStaffPins() {
-  const ss = getSpreadsheet_();
+  const ss = ensureSheetsReady_();
   const sheet = ensureUsersPinHashColumn_(ss);
   if (!sheet) return { ok: false, error: '사용자목록 시트를 찾을 수 없습니다.' };
   const lastRow = sheet.getLastRow();
@@ -1071,10 +1089,11 @@ function sanitizeUser_(u) {
   };
 }
 
-function createSession_(user) {
+function createSessionInfo_(user) {
   const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
   const props = PropertiesService.getScriptProperties();
   const nowMs = Date.now();
+  const expiresAt = nowMs + SESSION_TTL_MS;
 
   // 만료된 세션 정리 (최대 부담 방지를 위해 가볍게 순회)
   const allProps = props.getProperties();
@@ -1097,9 +1116,16 @@ function createSession_(user) {
 
   props.setProperty(SESSION_PREFIX + token, JSON.stringify({
     userId: user.userId,
-    expiresAt: nowMs + SESSION_TTL_MS
+    expiresAt: expiresAt
   }));
-  return token;
+  return {
+    token: token,
+    expiresAt: expiresAt
+  };
+}
+
+function createSession_(user) {
+  return createSessionInfo_(user).token;
 }
 
 function revokeUserSessions_(userId) {
@@ -1169,6 +1195,19 @@ function verifySession_(ss, token, allowedRoles) {
 
 function buildPinLockPropKey_(scopeKey) {
   const raw = String(scopeKey || 'default');
+  if (raw.indexOf('device:') === 0) {
+    const cleanDev = sanitizeDeviceId_(raw.slice(7));
+    if (cleanDev) return PIN_LOCK_PREFIX + 'DEV_' + cleanDev;
+  }
+  if (raw.indexOf('room:') === 0) {
+    const cleanRoom = raw.slice(5).trim();
+    if (/^[A-Za-z0-9_-]{1,40}$/.test(cleanRoom)) {
+      return PIN_LOCK_PREFIX + 'ROOM_' + cleanRoom;
+    }
+  }
+  if (raw === 'class_setup') {
+    return PIN_LOCK_PREFIX + 'class_setup';
+  }
   const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, raw, Utilities.Charset.UTF_8);
   let hex = '';
   for (let i = 0; i < digest.length; i++) {
@@ -1176,6 +1215,25 @@ function buildPinLockPropKey_(scopeKey) {
     hex += (b < 16 ? '0' : '') + b.toString(16);
   }
   return PIN_LOCK_PREFIX + hex;
+}
+
+function resolveClassLockScope_(deviceId, roomId) {
+  const cleanDeviceId = sanitizeDeviceId_(deviceId);
+  if (cleanDeviceId) {
+    return 'device:' + cleanDeviceId;
+  }
+  const cleanRoomId = normalizeText_(roomId);
+  if (cleanRoomId) {
+    return 'room:' + cleanRoomId;
+  }
+  return 'class_setup';
+}
+
+function isUserPinLockScope_(propKey, parsed) {
+  if (parsed && typeof parsed.scopeKey === 'string') {
+    return parsed.scopeKey.indexOf('user:') === 0 || parsed.scopeKey.indexOf('id:') === 0;
+  }
+  return false;
 }
 
 function resolvePinLockScope_(users, cleanUserId, identifier) {
@@ -1236,7 +1294,9 @@ function getPinLockState_(scopeKey, nowMs) {
     };
   }
 
-  const lockedUntil = parsed && typeof parsed.lockedUntil === 'number' ? parsed.lockedUntil : 0;
+  const lockedUntil = parsed && typeof parsed.lockUntil === 'number'
+    ? parsed.lockUntil
+    : (parsed && typeof parsed.lockedUntil === 'number' ? parsed.lockedUntil : 0);
   if (lockedUntil > 0) {
     if (currentMs >= lockedUntil) {
       props.deleteProperty(propKey);
@@ -1271,6 +1331,51 @@ function getPinLockState_(scopeKey, nowMs) {
   };
 }
 
+function getCombinedLockSummary_(states) {
+  let isLocked = false;
+  let maxRemainingSec = 0;
+  let maxFailCount = 0;
+  for (let i = 0; i < states.length; i++) {
+    const st = states[i];
+    if (!st) continue;
+    if (st.failCount > maxFailCount) maxFailCount = st.failCount;
+    if (st.locked && st.remainingSeconds > 0) {
+      isLocked = true;
+      if (st.remainingSeconds > maxRemainingSec) {
+        maxRemainingSec = st.remainingSeconds;
+      }
+    }
+  }
+  return {
+    isLocked: isLocked,
+    failCount: isLocked ? PIN_MAX_FAILURES : maxFailCount,
+    lockRemainingSec: isLocked ? maxRemainingSec : 0
+  };
+}
+
+function countActiveClassPinLocks_(nowMs) {
+  const currentMs = typeof nowMs === 'number' ? nowMs : Date.now();
+  const props = PropertiesService.getScriptProperties();
+  const allProps = props.getProperties();
+  let count = 0;
+  Object.keys(allProps).forEach(function (k) {
+    if (k.indexOf(PIN_LOCK_PREFIX) !== 0) return;
+    try {
+      const parsed = JSON.parse(allProps[k]);
+      if (isUserPinLockScope_(k, parsed)) return;
+      const lockUntil = parsed && typeof parsed.lockUntil === 'number'
+        ? parsed.lockUntil
+        : (parsed && typeof parsed.lockedUntil === 'number' ? parsed.lockedUntil : 0);
+      if (lockUntil > currentMs) {
+        count += 1;
+      }
+    } catch (err) {
+      // ignore malformed
+    }
+  });
+  return count;
+}
+
 function cleanupExpiredPinLocks_(nowMs) {
   const currentMs = typeof nowMs === 'number' ? nowMs : Date.now();
   const props = PropertiesService.getScriptProperties();
@@ -1279,7 +1384,9 @@ function cleanupExpiredPinLocks_(nowMs) {
     if (k.indexOf(PIN_LOCK_PREFIX) !== 0) return;
     try {
       const parsed = JSON.parse(allProps[k]);
-      const lockedUntil = parsed && typeof parsed.lockedUntil === 'number' ? parsed.lockedUntil : 0;
+      const lockedUntil = parsed && typeof parsed.lockUntil === 'number'
+        ? parsed.lockUntil
+        : (parsed && typeof parsed.lockedUntil === 'number' ? parsed.lockedUntil : 0);
       const updatedAt = parsed && typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0;
       if ((lockedUntil > 0 && currentMs >= lockedUntil) || (lockedUntil === 0 && updatedAt > 0 && currentMs - updatedAt > 24 * 60 * 60 * 1000)) {
         props.deleteProperty(k);
@@ -1290,7 +1397,7 @@ function cleanupExpiredPinLocks_(nowMs) {
   });
 }
 
-function recordPinFailure_(ss, scopeKey, auditLabel, nowMs) {
+function recordPinFailure_(ss, scopeKey, auditLabel, nowMs, meta) {
   const currentMs = typeof nowMs === 'number' ? nowMs : Date.now();
   const currentState = getPinLockState_(scopeKey, currentMs);
   if (currentState.locked) {
@@ -1300,12 +1407,19 @@ function recordPinFailure_(ss, scopeKey, auditLabel, nowMs) {
   const propKey = buildPinLockPropKey_(scopeKey);
   const props = PropertiesService.getScriptProperties();
   const nextFailCount = currentState.failCount + 1;
+  const cleanMeta = meta && typeof meta === 'object' ? meta : {};
+  const deviceId = sanitizeDeviceId_(cleanMeta.deviceId);
+  const roomId = normalizeText_(cleanMeta.roomId);
 
   if (nextFailCount >= PIN_MAX_FAILURES) {
     const lockedUntil = currentMs + PIN_LOCKOUT_MS;
     props.setProperty(propKey, JSON.stringify({
+      scopeKey: String(scopeKey || ''),
+      deviceId: deviceId || undefined,
+      roomId: roomId || undefined,
       failCount: PIN_MAX_FAILURES,
       lockedUntil: lockedUntil,
+      lockUntil: lockedUntil,
       updatedAt: currentMs
     }));
     cleanupExpiredPinLocks_(currentMs);
@@ -1316,7 +1430,7 @@ function recordPinFailure_(ss, scopeKey, auditLabel, nowMs) {
         'PIN잠금',
         String(scopeKey || ''),
         String(auditLabel || 'PIN 인증'),
-        '-',
+        roomId || deviceId || '-',
         'PIN 입력 오류 5회 누적으로 10분간 인증 잠금 처리됨'
       );
     }
@@ -1330,8 +1444,12 @@ function recordPinFailure_(ss, scopeKey, auditLabel, nowMs) {
   }
 
   props.setProperty(propKey, JSON.stringify({
+    scopeKey: String(scopeKey || ''),
+    deviceId: deviceId || undefined,
+    roomId: roomId || undefined,
     failCount: nextFailCount,
     lockedUntil: 0,
+    lockUntil: 0,
     updatedAt: currentMs
   }));
 
@@ -1346,7 +1464,90 @@ function recordPinFailure_(ss, scopeKey, auditLabel, nowMs) {
 
 function clearPinFailures_(scopeKey) {
   const propKey = buildPinLockPropKey_(scopeKey);
-  PropertiesService.getScriptProperties().deleteProperty(propKey);
+  const props = PropertiesService.getScriptProperties();
+  const existed = Boolean(props.getProperty(propKey));
+  props.deleteProperty(propKey);
+  return existed;
+}
+
+function unlockRoomAndDeviceLocks_(ss, targetDeviceId, targetRoomId) {
+  const cleanDeviceId = sanitizeDeviceId_(targetDeviceId);
+  const cleanRoomId = normalizeText_(targetRoomId);
+  const props = PropertiesService.getScriptProperties();
+  let clearedCount = 0;
+
+  if (cleanDeviceId) {
+    if (clearPinFailures_('device:' + cleanDeviceId)) {
+      clearedCount += 1;
+    }
+    // 같은 deviceId가 메타데이터에 기록된 키도 정리
+    const allProps = props.getProperties();
+    Object.keys(allProps).forEach(function (k) {
+      if (k.indexOf(PIN_LOCK_PREFIX) !== 0) return;
+      try {
+        const parsed = JSON.parse(allProps[k]);
+        if (parsed && !isUserPinLockScope_(k, parsed) && parsed.deviceId === cleanDeviceId) {
+          props.deleteProperty(k);
+          clearedCount += 1;
+        }
+      } catch (err) {
+        // ignore
+      }
+    });
+  } else if (cleanRoomId) {
+    if (clearPinFailures_('room:' + cleanRoomId)) {
+      clearedCount += 1;
+    }
+    // 해당 호실에 연결된 모든 기기의 잠금도 함께 해제
+    const devices = readDevices_(ss, Date.now());
+    const matchedDevIds = {};
+    for (let i = 0; i < devices.length; i++) {
+      if (devices[i].roomId === cleanRoomId) {
+        matchedDevIds[devices[i].deviceId] = true;
+        if (clearPinFailures_('device:' + devices[i].deviceId)) {
+          clearedCount += 1;
+        }
+      }
+    }
+    const allProps = props.getProperties();
+    Object.keys(allProps).forEach(function (k) {
+      if (k.indexOf(PIN_LOCK_PREFIX) !== 0) return;
+      try {
+        const parsed = JSON.parse(allProps[k]);
+        if (
+          parsed &&
+          !isUserPinLockScope_(k, parsed) &&
+          (parsed.roomId === cleanRoomId || (parsed.deviceId && matchedDevIds[parsed.deviceId]))
+        ) {
+          props.deleteProperty(k);
+          clearedCount += 1;
+        }
+      } catch (err) {
+        // ignore
+      }
+    });
+  }
+
+  return clearedCount;
+}
+
+function unlockAllClassPinLocks_() {
+  const props = PropertiesService.getScriptProperties();
+  const allProps = props.getProperties();
+  let clearedCount = 0;
+  Object.keys(allProps).forEach(function (k) {
+    if (k.indexOf(PIN_LOCK_PREFIX) !== 0) return;
+    try {
+      const parsed = JSON.parse(allProps[k]);
+      if (isUserPinLockScope_(k, parsed)) return;
+      props.deleteProperty(k);
+      clearedCount += 1;
+    } catch (err) {
+      props.deleteProperty(k);
+      clearedCount += 1;
+    }
+  });
+  return clearedCount;
 }
 
 function sanitizeNeisDishName_(rawItem) {
@@ -1669,8 +1870,8 @@ function readDevices_(ss, nowMs) {
   return devices;
 }
 
-function sanitizeDeviceOutput_(d) {
-  return {
+function sanitizeDeviceOutput_(d, nowMs) {
+  const out = {
     deviceId: d.deviceId,
     roomId: d.roomId,
     deviceName: d.deviceName || '',
@@ -1678,6 +1879,15 @@ function sanitizeDeviceOutput_(d) {
     status: d.status || '오프라인',
     screenState: d.screenState || ''
   };
+  if (typeof nowMs === 'number') {
+    const devLock = getPinLockState_('device:' + d.deviceId, nowMs);
+    const roomLock = d.roomId ? getPinLockState_('room:' + d.roomId, nowMs) : null;
+    const summary = getCombinedLockSummary_([devLock, roomLock]);
+    out.isLocked = summary.isLocked;
+    out.failCount = summary.failCount;
+    out.lockRemainingSec = summary.lockRemainingSec;
+  }
+  return out;
 }
 
 function upsertDeviceRecord_(ss, deviceId, roomId, deviceName, nowIso, screenState, preserveNameIfEmpty) {
@@ -2172,32 +2382,50 @@ function doGet(e) {
 
     if (action === 'pinLockStatus') {
       const scopeParam = normalizeText_(params.scope);
+      const deviceIdParam = sanitizeDeviceId_(params.deviceId);
+      const roomIdParam = normalizeText_(params.roomId || params.roomCode);
       const userIdParam = normalizeText_(params.userId);
       const identifierParam = normalizeText_(params.identifier);
 
-      let scopeKey = '';
-      if (scopeParam === 'class_setup') {
-        scopeKey = 'class_setup';
+      let lockState = {
+        locked: false,
+        remainingSeconds: 0,
+        failCount: 0,
+        remainingAttempts: PIN_MAX_FAILURES,
+        maxAttempts: PIN_MAX_FAILURES
+      };
+
+      if (deviceIdParam || roomIdParam) {
+        const states = [];
+        if (deviceIdParam) {
+          states.push(getPinLockState_('device:' + deviceIdParam, nowMs));
+        }
+        if (roomIdParam) {
+          states.push(getPinLockState_('room:' + roomIdParam, nowMs));
+        }
+        const summary = getCombinedLockSummary_(states);
+        lockState = {
+          locked: summary.isLocked,
+          remainingSeconds: summary.lockRemainingSec,
+          failCount: summary.failCount,
+          remainingAttempts: summary.isLocked ? 0 : Math.max(1, PIN_MAX_FAILURES - summary.failCount),
+          maxAttempts: PIN_MAX_FAILURES
+        };
+      } else if (scopeParam === 'class_setup') {
+        lockState = getPinLockState_('class_setup', nowMs);
       } else if (userIdParam || identifierParam) {
         const users = readUsers_(ss);
-        scopeKey = resolvePinLockScope_(users, userIdParam, identifierParam);
+        const scopeKey = resolvePinLockScope_(users, userIdParam, identifierParam);
+        lockState = getPinLockState_(scopeKey, nowMs);
       }
-
-      const lockState = scopeKey
-        ? getPinLockState_(scopeKey, nowMs)
-        : {
-            locked: false,
-            remainingSeconds: 0,
-            failCount: 0,
-            remainingAttempts: PIN_MAX_FAILURES,
-            maxAttempts: PIN_MAX_FAILURES
-          };
 
       return jsonOutput_({
         ok: true,
         serverTime: nowIso,
         locked: lockState.locked,
+        isLocked: lockState.locked,
         remainingSeconds: lockState.remainingSeconds,
+        lockRemainingSec: lockState.remainingSeconds,
         failCount: lockState.failCount,
         remainingAttempts: lockState.remainingAttempts,
         maxAttempts: lockState.maxAttempts,
@@ -2215,15 +2443,46 @@ function doGet(e) {
       // 하교 후 자동 회수 스케줄 시각 도래 시 공지 목록 조회 직전에 즉시 반영
       checkAutoExpireIfDue_(ss);
 
+      const isSuper = user.role === 'SUPER';
+      const rawDevices = isSuper ? readDevices_(ss, nowMs) : [];
+      const devicesList = isSuper
+        ? rawDevices.map(function (d) { return sanitizeDeviceOutput_(d, nowMs); })
+        : [];
+      const deviceLockStatesByRoom = {};
+      if (isSuper) {
+        for (let di = 0; di < devicesList.length; di++) {
+          const dv = devicesList[di];
+          if (!dv.roomId) continue;
+          if (!deviceLockStatesByRoom[dv.roomId]) deviceLockStatesByRoom[dv.roomId] = [];
+          deviceLockStatesByRoom[dv.roomId].push({
+            locked: Boolean(dv.isLocked),
+            remainingSeconds: dv.lockRemainingSec || 0,
+            failCount: dv.failCount || 0
+          });
+        }
+      }
+
       const boards = readBoards_(ss, nowMs).map(function (b) {
-        return {
+        const item = {
           roomCode: b.roomCode,
           roomName: b.roomName,
-          ip: user.role === 'SUPER' ? b.ip : '',
+          ip: isSuper ? b.ip : '',
           lastSeen: b.lastSeen,
           status: b.status,
           screenState: b.screenState
         };
+        if (isSuper) {
+          const roomStates = [getPinLockState_('room:' + b.roomCode, nowMs)];
+          const linkedStates = deviceLockStatesByRoom[b.roomCode] || [];
+          for (let li = 0; li < linkedStates.length; li++) {
+            roomStates.push(linkedStates[li]);
+          }
+          const summary = getCombinedLockSummary_(roomStates);
+          item.isLocked = summary.isLocked;
+          item.failCount = summary.failCount;
+          item.lockRemainingSec = summary.lockRemainingSec;
+        }
+        return item;
       });
 
       const allNotices = readNotices_(ss);
@@ -2241,10 +2500,10 @@ function doGet(e) {
         });
       }
 
-      const auditLogs = user.role === 'SUPER' ? readAuditLogs_(ss, 100) : [];
-      const usersList = user.role === 'SUPER' ? readUsers_(ss).map(sanitizeUser_) : [];
-      const devicesList = user.role === 'SUPER' ? readDevices_(ss, nowMs).map(sanitizeDeviceOutput_) : [];
-      const pinResetRequests = user.role === 'SUPER'
+      const auditLogs = isSuper ? readAuditLogs_(ss, 100) : [];
+      const usersList = isSuper ? readUsers_(ss).map(sanitizeUser_) : [];
+      const lockedPinCount = isSuper ? countActiveClassPinLocks_(nowMs) : 0;
+      const pinResetRequests = isSuper
         ? readPinResetRequests_(ss)
             .filter(function (r) { return r.status === 'PENDING'; })
             .sort(function (a, b) {
@@ -2261,6 +2520,7 @@ function doGet(e) {
         currentUser: sanitizeUser_(user),
         boards: boards,
         devices: devicesList,
+        lockedPinCount: lockedPinCount,
         notices: filteredNotices,
         ackLogs: scopedAckLogs,
         auditLogs: auditLogs,
@@ -2322,7 +2582,8 @@ function doGet(e) {
         ok: true,
         serverTime: nowIso,
         version: getVersion_(),
-        devices: readDevices_(ss, nowMs).map(sanitizeDeviceOutput_)
+        devices: readDevices_(ss, nowMs).map(function (d) { return sanitizeDeviceOutput_(d, nowMs); }),
+        lockedPinCount: countActiveClassPinLocks_(nowMs)
       });
     }
 
@@ -2629,13 +2890,24 @@ function doPost(e) {
       });
     }
 
-    // 0-0-0) 최초 방문 교직원 4자리 PIN 등록 및 자동 로그인 (기존 PIN 덮어쓰기 차단 + 쌤타임 명단 서버 검증)
-    if (action === 'registerTeacherPin') {
+    // 0-0-0) 최초 방문 교직원 4자리 PIN 등록 및 즉시 7일 세션 발급 (로그인 전 공개 액션 — 세션 토큰 검증 예외)
+    // - registerTeacherPin / registerPin / setupPin / setInitialPin 모두 지원
+    // - 이미 PIN해시가 등록된 사용자의 중복 등록·덮어쓰기만 차단
+    if (
+      action === 'registerTeacherPin' ||
+      action === 'registerPin' ||
+      action === 'setupPin' ||
+      action === 'setInitialPin'
+    ) {
       const cleanUserId = normalizeText_(payload.userId);
-      const cleanName = normalizeText_(payload.name);
+      const cleanName = normalizeText_(payload.name || payload.teacherName || payload.identifier);
       const pin = normalizeText_(payload.pin);
-      const pinConfirm = normalizeText_(payload.pinConfirm);
+      const hasPinConfirm = payload.pinConfirm !== undefined && payload.pinConfirm !== null && String(payload.pinConfirm) !== '';
+      const pinConfirm = hasPinConfirm ? normalizeText_(payload.pinConfirm) : pin;
 
+      if (!cleanUserId && !cleanName) {
+        return jsonOutput_({ ok: false, error: 'PIN을 등록할 선생님 정보가 없습니다. 이름 검색부터 다시 진행해 주세요.' });
+      }
       if (!/^\d{4}$/.test(pin)) {
         return jsonOutput_({ ok: false, error: 'PIN 번호는 숫자 4자리로 입력해 주세요.' });
       }
@@ -2644,31 +2916,45 @@ function doPost(e) {
       }
 
       const users = readUsers_(ss);
-      const userSheet = ss.getSheetByName(SHEET_USERS);
+      const userSheet = ensureUsersPinHashColumn_(ss);
       if (!userSheet) {
         return jsonOutput_({ ok: false, error: '사용자목록 시트를 찾을 수 없습니다.' });
       }
 
       let existing = null;
+      let inactiveMatch = null;
       if (cleanUserId && cleanUserId.indexOf('ttime:') !== 0) {
         for (let i = 0; i < users.length; i++) {
-          if (users[i].active && users[i].userId === cleanUserId) {
-            existing = users[i];
+          if (users[i].userId === cleanUserId) {
+            if (users[i].active) {
+              existing = users[i];
+            } else {
+              inactiveMatch = users[i];
+            }
             break;
           }
         }
       }
-      if (!existing && cleanName) {
+      if (!existing && !inactiveMatch && cleanName) {
         const compactName = cleanName.replace(/\s+/g, '');
-        const byName = users.filter(function (u) {
-          return u.active && u.name.replace(/\s+/g, '') === compactName;
+        const byNameAll = users.filter(function (u) {
+          return u.name.replace(/\s+/g, '') === compactName;
         });
-        if (byName.length > 1) {
+        const byNameActive = byNameAll.filter(function (u) {
+          return u.active;
+        });
+        if (byNameActive.length > 1) {
           return jsonOutput_({ ok: false, error: '동명이인이 등록되어 있습니다. 본인 계정을 다시 선택해 주세요.' });
         }
-        if (byName.length === 1) {
-          existing = byName[0];
+        if (byNameActive.length === 1) {
+          existing = byNameActive[0];
+        } else if (byNameAll.length > 0) {
+          inactiveMatch = byNameAll[0];
         }
+      }
+
+      if (inactiveMatch && !existing) {
+        return jsonOutput_({ ok: false, error: '비활성화된 계정입니다. 교육정보부에 문의해 주세요.' });
       }
 
       if (existing) {
@@ -2681,6 +2967,7 @@ function doPost(e) {
         const hashedPin = hashPinValue_(pin);
         userSheet.getRange(existing.rowIndex, 4).setNumberFormat('@').setValue('');
         userSheet.getRange(existing.rowIndex, 8).setNumberFormat('@').setValue(hashedPin);
+        SpreadsheetApp.flush();
         existing.pin = '';
         existing.pinHash = hashedPin;
         clearPinFailures_(resolvePinLockScope_(users, existing.userId, existing.name));
@@ -2694,10 +2981,11 @@ function doPost(e) {
           '최초 로그인 화면에서 본인 4자리 PIN 번호 직접 등록 (해시 저장)'
         );
         bumpVersion_();
-        const tokenExisting = createSession_(existing);
+        const sessionExisting = createSessionInfo_(existing);
         return jsonOutput_({
           ok: true,
-          token: tokenExisting,
+          token: sessionExisting.token,
+          expiresAt: sessionExisting.expiresAt,
           user: sanitizeUser_(existing)
         });
       }
@@ -2725,6 +3013,7 @@ function doPost(e) {
         true,
         newHashedPin
       ]]);
+      SpreadsheetApp.flush();
 
       const createdUser = {
         rowIndex: nextRow,
@@ -2749,23 +3038,36 @@ function doPost(e) {
         '쌤타임 교원 명단 연동 최초 가입 및 4자리 PIN 등록'
       );
       bumpVersion_();
-      const tokenNew = createSession_(createdUser);
+      const sessionNew = createSessionInfo_(createdUser);
       return jsonOutput_({
         ok: true,
-        token: tokenNew,
+        token: sessionNew.token,
+        expiresAt: sessionNew.expiresAt,
         user: sanitizeUser_(createdUser)
       });
     }
 
-    // 0-0-1) /class 교실 전자칠판·교탁 PC 초기 세팅 시 교직원 4자리 PIN 검증
+    // 0-0-1) /class 교실 전자칠판·교탁 PC 초기 세팅 시 교직원 4자리 PIN 검증 (반/기기별 독립 잠금)
     if (action === 'verifyClassSetupPin') {
       const pin = normalizeText_(payload.pin);
+      const deviceId = sanitizeDeviceId_(payload.deviceId);
+      const roomId = normalizeText_(payload.roomId || payload.roomCode);
       const nowMs = now.getTime();
-      const scopeKey = 'class_setup';
+      const scopeKey = resolveClassLockScope_(deviceId, roomId);
 
-      const currentLock = getPinLockState_(scopeKey, nowMs);
-      if (currentLock.locked) {
-        return buildPinLockedResponse_(currentLock);
+      const lockStatesToCheck = [getPinLockState_(scopeKey, nowMs)];
+      if (deviceId && roomId) {
+        lockStatesToCheck.push(getPinLockState_('room:' + roomId, nowMs));
+      }
+      const combinedLock = getCombinedLockSummary_(lockStatesToCheck);
+      if (combinedLock.isLocked) {
+        return buildPinLockedResponse_({
+          locked: true,
+          remainingSeconds: combinedLock.lockRemainingSec,
+          failCount: PIN_MAX_FAILURES,
+          remainingAttempts: 0,
+          maxAttempts: PIN_MAX_FAILURES
+        });
       }
 
       if (!/^\d{4}$/.test(pin)) {
@@ -2788,11 +3090,18 @@ function doPost(e) {
       }
 
       if (!matched) {
-        const nextFailure = recordPinFailure_(ss, scopeKey, '교실 기기 등록(/class)', nowMs);
+        const auditLabel = '교실 기기 등록(/class)' + (roomId ? ' · ' + roomId : (deviceId ? ' · ' + deviceId : ''));
+        const nextFailure = recordPinFailure_(ss, scopeKey, auditLabel, nowMs, {
+          deviceId: deviceId,
+          roomId: roomId
+        });
         return buildPinMismatchResponse_(nextFailure, 'PIN 번호가 올바르지 않습니다.');
       }
 
       clearPinFailures_(scopeKey);
+      if (deviceId && roomId) {
+        clearPinFailures_('room:' + roomId);
+      }
       const setupToken = createSetupToken_(matched);
       return jsonOutput_({
         ok: true,
@@ -2889,10 +3198,11 @@ function doPost(e) {
       }
 
       clearPinFailures_(scopeKey);
-      const token = createSession_(found);
+      const sessionInfo = createSessionInfo_(found);
       return jsonOutput_({
         ok: true,
-        token: token,
+        token: sessionInfo.token,
+        expiresAt: sessionInfo.expiresAt,
         user: sanitizeUser_(found)
       });
     }
@@ -3135,13 +3445,17 @@ function doPost(e) {
       return jsonOutput_({ ok: true, version: version });
     }
 
-    // 이하 모든 관리자/교사 작업은 세션 인증 필수
-    const auth = verifySession_(ss, payload.authToken, ['SUPER', 'ADMIN', 'TEACHER']);
-    if (!auth.ok) {
-      return jsonOutput_({ ok: false, authRequired: true, error: auth.error });
+    // 이하 모든 관리자/교사 작업은 세션 인증 필수 (PUBLIC_POST_ACTIONS_ 화이트리스트 외 모든 액션)
+    if (!PUBLIC_POST_ACTIONS_[action]) {
+      const auth = verifySession_(ss, payload.authToken, ['SUPER', 'ADMIN', 'TEACHER']);
+      if (!auth.ok) {
+        return jsonOutput_({ ok: false, authRequired: true, error: auth.error });
+      }
+      var currentUser = auth.user;
+      var actor = formatActorLabel_(currentUser);
+    } else {
+      return jsonOutput_({ ok: false, error: '지원하지 않는 공개 action입니다: ' + action });
     }
-    const currentUser = auth.user;
-    const actor = formatActorLabel_(currentUser);
 
     // 0-9) 최고관리자 전용: PIN 번호 초기화 요청 승인 / 반려
     if (action === 'approvePinReset' || action === 'rejectPinReset') {
@@ -3886,6 +4200,61 @@ function doPost(e) {
     }
 
     // 4-2) 등록 기기(단말기) 삭제 (SUPER 전용)
+    // 7-1-1) 최고관리자 전용: 개별 반/기기 PIN 잠금 즉시 해제 (unlockRoomPin)
+    if (action === 'unlockRoomPin') {
+      if (currentUser.role !== 'SUPER') {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 PIN 잠금을 해제할 수 있습니다.' });
+      }
+      const targetDeviceId = sanitizeDeviceId_(payload.deviceId);
+      const targetRoomId = normalizeText_(payload.roomId || payload.roomCode);
+      if (!targetDeviceId && !targetRoomId) {
+        return jsonOutput_({ ok: false, error: '잠금을 해제할 호실 코드(roomId) 또는 기기 ID(deviceId)가 필요합니다.' });
+      }
+
+      const clearedCount = unlockRoomAndDeviceLocks_(ss, targetDeviceId, targetRoomId);
+      writeAuditLog_(
+        ss,
+        actor,
+        'PIN잠금해제',
+        targetDeviceId || targetRoomId,
+        '교실 단말기 PIN 잠금 해제',
+        targetRoomId || targetDeviceId,
+        '초기화된 잠금 항목: ' + clearedCount + '건'
+      );
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        message: '잠금이 해제되었습니다.',
+        clearedCount: clearedCount,
+        version: version
+      });
+    }
+
+    // 7-1-2) 최고관리자 전용: 모든 반/기기 PIN 잠금 일괄 해제 (unlockAllPins)
+    if (action === 'unlockAllPins') {
+      if (currentUser.role !== 'SUPER') {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 전체 PIN 잠금을 해제할 수 있습니다.' });
+      }
+
+      const clearedCount = unlockAllClassPinLocks_();
+      writeAuditLog_(
+        ss,
+        actor,
+        'PIN전체잠금해제',
+        'ALL',
+        '전체 반/기기 PIN 잠금 일괄 해제',
+        'ALL',
+        '초기화된 잠금 항목: ' + clearedCount + '건'
+      );
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        message: '잠금이 해제되었습니다.',
+        clearedCount: clearedCount,
+        version: version
+      });
+    }
+
     if (action === 'deleteDevice') {
       if (currentUser.role !== 'SUPER') {
         return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 등록 기기를 삭제할 수 있습니다.' });

@@ -49,6 +49,8 @@ import {
   syncBoards,
   toggleNotice,
   triggerGlobalReload,
+  unlockAllPins,
+  unlockRoomPin,
   updateAutoExpireSchedule,
   updateDeviceRoom,
   updateSilentSettings,
@@ -139,6 +141,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [pinResetRequests, setPinResetRequests] = useState<PinResetRequest[]>([]);
+  const [lockedPinCount, setLockedPinCount] = useState<number>(0);
   const [busyPinResetId, setBusyPinResetId] = useState<string | null>(null);
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => {
     const cachedOrder = loadCachedWidgetOrder();
@@ -320,6 +323,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         setPinResetRequests(res.pinResetRequests);
       } else if (!isSuperAdmin) {
         setPinResetRequests([]);
+      }
+      if (isSuperAdmin && typeof res.lockedPinCount === 'number') {
+        setLockedPinCount(res.lockedPinCount);
+      } else if (!isSuperAdmin) {
+        setLockedPinCount(0);
       }
       if (res.systemSettings) {
         saveCachedWidgetOrder(
@@ -576,6 +584,72 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } catch (err) {
       if (handleAuthError(err)) return;
       showToast('error', err instanceof Error ? err.message : '기기 삭제에 실패했습니다.');
+    }
+  };
+
+  const handleUnlockRoomPin = async (params: {
+    deviceId?: string;
+    roomId?: string;
+    label: string;
+  }) => {
+    const currentUrl = getStoredGasUrl();
+    if (!currentUrl) return;
+    try {
+      await unlockRoomPin(currentUrl, authToken, {
+        deviceId: params.deviceId,
+        roomId: params.roomId,
+      });
+      if (params.deviceId) {
+        setDevices((prev) =>
+          prev.map((d) =>
+            d.deviceId === params.deviceId
+              ? { ...d, isLocked: false, failCount: 0, lockRemainingSec: 0 }
+              : d,
+          ),
+        );
+      }
+      if (params.roomId && !params.deviceId) {
+        setBoards((prev) =>
+          prev.map((b) =>
+            b.roomCode === params.roomId
+              ? { ...b, isLocked: false, failCount: 0, lockRemainingSec: 0 }
+              : b,
+          ),
+        );
+        setDevices((prev) =>
+          prev.map((d) =>
+            d.roomId === params.roomId
+              ? { ...d, isLocked: false, failCount: 0, lockRemainingSec: 0 }
+              : d,
+          ),
+        );
+      }
+      setLockedPinCount((prev) => Math.max(0, prev - 1));
+      showToast('success', `[${params.label}] PIN 잠금이 해제되었습니다.`);
+      void loadAdminData();
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      showToast('error', err instanceof Error ? err.message : 'PIN 잠금 해제에 실패했습니다.');
+    }
+  };
+
+  const handleUnlockAllPins = async () => {
+    const currentUrl = getStoredGasUrl();
+    if (!currentUrl) return;
+    try {
+      await unlockAllPins(currentUrl, authToken);
+      setBoards((prev) =>
+        prev.map((b) => ({ ...b, isLocked: false, failCount: 0, lockRemainingSec: 0 })),
+      );
+      setDevices((prev) =>
+        prev.map((d) => ({ ...d, isLocked: false, failCount: 0, lockRemainingSec: 0 })),
+      );
+      setLockedPinCount(0);
+      showToast('success', '모든 반/기기의 PIN 잠금이 해제되었습니다.');
+      void loadAdminData();
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      showToast('error', err instanceof Error ? err.message : '전체 PIN 잠금 해제에 실패했습니다.');
     }
   };
 
@@ -1139,6 +1213,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <BoardManagerTab
               boards={boards}
               devices={devices}
+              lockedPinCount={lockedPinCount}
               loading={loading}
               isSuperAdmin={isSuperAdmin}
               onRefresh={() => void triggerManualSync()}
@@ -1146,6 +1221,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onDeleteBoard={handleDeleteBoard}
               onUpdateDeviceRoom={handleUpdateDeviceRoom}
               onDeleteDevice={handleDeleteDevice}
+              onUnlockRoomPin={handleUnlockRoomPin}
+              onUnlockAllPins={handleUnlockAllPins}
               onPreviewRoom={onPreviewRoom}
             />
           ) : activeTab === 'remote' && canManageRemoteControl ? (

@@ -26,6 +26,7 @@ import { usePinLockout } from '../../hooks/usePinLockout';
 import {
   fetchPublicRooms,
   fetchPublicStaffList,
+  GasApiError,
   loginUser,
   registerTeacherPin,
   requestPinReset,
@@ -463,6 +464,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
         saveLastLoginId(res.user.name || res.user.userId);
         onResolvedSession({
           token: res.token,
+          expiresAt: res.expiresAt,
           user: res.user,
           portalMode: 'school',
           persist: keepLoggedIn,
@@ -529,6 +531,7 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
         saveLastLoginId(res.user.name || res.user.userId);
         onResolvedSession({
           token: res.token,
+          expiresAt: res.expiresAt,
           user: res.user,
           portalMode: 'school',
           persist: keepLoggedIn,
@@ -538,8 +541,13 @@ export const StaffStartScreen: React.FC<StaffStartScreenProps> = ({
       setError(res.error || 'PIN 등록에 실패했습니다.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'PIN 등록 중 오류가 발생했습니다.';
-      if (/action|지원하지 않|알 수 없는/i.test(msg)) {
-        setError('최신 Code.gs 재배포 후 첫 PIN 등록이 가능합니다. 교육정보부에 문의해 주세요.');
+      const isOutdatedBackendAuthGate =
+        (err instanceof GasApiError && err.authRequired) ||
+        /인증 세션이 만료|로그인이 필요합니다/.test(msg);
+      if (isOutdatedBackendAuthGate || /action|지원하지 않|알 수 없는/i.test(msg)) {
+        setError(
+          '연결된 Google Apps Script(Code.gs)가 이전 버전이라 최초 PIN 등록 요청이 차단되었습니다. 최신 Code.gs로 새 버전을 배포한 뒤 다시 시도해 주세요.',
+        );
       } else {
         setError(msg);
       }

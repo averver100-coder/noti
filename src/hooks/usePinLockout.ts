@@ -15,8 +15,12 @@ export interface UsePinLockoutOptions {
   scopeKey: string;
   /** 서버 조회 파라미터 */
   serverScope?: 'class_setup';
+  serverDeviceId?: string;
+  serverRoomId?: string;
   serverUserId?: string;
   serverIdentifier?: string;
+  /** 잠금 상태일 때 서버 해제 여부를 자동 확인할 주기(ms). 0이면 비활성 */
+  pollWhileLockedMs?: number;
   /** 모달/화면이 열려 있는지 여부 (false일 때는 서버 조회 및 타이머 일시 중지) */
   enabled?: boolean;
   /** 타이핑 중인 자유 입력 필드일 경우 서버 조회 디바운스(ms) */
@@ -36,8 +40,11 @@ const DEFAULT_LOCKED_HEADER = 'PIN 입력 오류가 5회 누적되어 10분간 �
 export function usePinLockout({
   scopeKey,
   serverScope,
+  serverDeviceId,
+  serverRoomId,
   serverUserId,
   serverIdentifier,
+  pollWhileLockedMs = 0,
   enabled = true,
   syncDebounceMs = 0,
   onUnlock,
@@ -49,6 +56,7 @@ export function usePinLockout({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const onUnlockRef = useRef(onUnlock);
   onUnlockRef.current = onUnlock;
+  const wasLockedRef = useRef<boolean>(false);
 
   // 스코프 변경 시 로컬 저장소 상태 복원
   useEffect(() => {
@@ -56,47 +64,76 @@ export function usePinLockout({
     setNowMs(Date.now());
   }, [normalizedScope, enabled]);
 
+  const syncFromServer = useCallback(async (): Promise<{
+    ok: boolean;
+    locked: boolean;
+    remainingSeconds: number;
+  } | null> => {
+    const gasUrl = getStoredGasUrl();
+    if (!gasUrl) return null;
+
+    const cleanDeviceId = serverDeviceId?.trim() || '';
+    const cleanRoomId = serverRoomId?.trim() || '';
+    const cleanUserId = serverUserId?.trim() || '';
+    const cleanIdentifier = serverIdentifier?.trim() || '';
+    if (!serverScope && !cleanDeviceId && !cleanRoomId && !cleanUserId && !cleanIdentifier) {
+      return null;
+    }
+
+    try {
+      const res = await fetchPinLockStatus(gasUrl, {
+        scope: serverScope,
+        deviceId: cleanDeviceId || undefined,
+        roomId: cleanRoomId || undefined,
+        userId: cleanUserId || undefined,
+        identifier: cleanIdentifier || undefined,
+      });
+      if (!res.ok) return null;
+      const now = Date.now();
+      if (res.locked && res.remainingSeconds > 0) {
+        const nextState: LoginCooldownState = {
+          failCount: LOGIN_MAX_FAILURES,
+          lockedUntil: now + res.remainingSeconds * 1000,
+        };
+        setCooldown(nextState);
+        saveLoginCooldown(nextState, normalizedScope);
+        setNowMs(now);
+        wasLockedRef.current = true;
+        return { ok: true, locked: true, remainingSeconds: res.remainingSeconds };
+      }
+
+      const cleared: LoginCooldownState = {
+        failCount: typeof res.failCount === 'number' ? Math.max(0, res.failCount) : 0,
+        lockedUntil: 0,
+      };
+      setCooldown(cleared);
+      saveLoginCooldown(cleared, normalizedScope);
+      setNowMs(now);
+      if (wasLockedRef.current) {
+        wasLockedRef.current = false;
+        onUnlockRef.current?.();
+      }
+      return { ok: true, locked: false, remainingSeconds: 0 };
+    } catch {
+      return null;
+    }
+  }, [normalizedScope, serverScope, serverDeviceId, serverRoomId, serverUserId, serverIdentifier]);
+
   // 서버 측 잠금 상태 동기화 (새로고침·탭 재오픈·localStorage 초기화에도 서버 잠금 즉시 반영)
   useEffect(() => {
     if (!enabled) return;
-    const gasUrl = getStoredGasUrl();
-    if (!gasUrl) return;
-
+    const cleanDeviceId = serverDeviceId?.trim() || '';
+    const cleanRoomId = serverRoomId?.trim() || '';
     const cleanUserId = serverUserId?.trim() || '';
     const cleanIdentifier = serverIdentifier?.trim() || '';
-    if (!serverScope && !cleanUserId && !cleanIdentifier) return;
+    if (!serverScope && !cleanDeviceId && !cleanRoomId && !cleanUserId && !cleanIdentifier) {
+      return;
+    }
 
     let cancelled = false;
     const runSync = () => {
-      void fetchPinLockStatus(gasUrl, {
-        scope: serverScope,
-        userId: cleanUserId || undefined,
-        identifier: cleanIdentifier || undefined,
-      })
-        .then((res) => {
-          if (cancelled || !res.ok) return;
-          const now = Date.now();
-          if (res.locked && res.remainingSeconds > 0) {
-            const nextState: LoginCooldownState = {
-              failCount: LOGIN_MAX_FAILURES,
-              lockedUntil: now + res.remainingSeconds * 1000,
-            };
-            setCooldown(nextState);
-            saveLoginCooldown(nextState, normalizedScope);
-            setNowMs(now);
-          } else if (typeof res.failCount === 'number') {
-            const nextState: LoginCooldownState = {
-              failCount: Math.max(0, res.failCount),
-              lockedUntil: 0,
-            };
-            setCooldown(nextState);
-            saveLoginCooldown(nextState, normalizedScope);
-            setNowMs(now);
-          }
-        })
-        .catch(() => {
-          // 구버전 Code.gs 또는 일시적 네트워크 오류 시 로컬 상태 유지
-        });
+      if (cancelled) return;
+      void syncFromServer();
     };
 
     if (syncDebounceMs > 0) {
@@ -111,7 +148,16 @@ export function usePinLockout({
     return () => {
       cancelled = true;
     };
-  }, [enabled, normalizedScope, serverScope, serverUserId, serverIdentifier, syncDebounceMs]);
+  }, [
+    enabled,
+    serverScope,
+    serverDeviceId,
+    serverRoomId,
+    serverUserId,
+    serverIdentifier,
+    syncDebounceMs,
+    syncFromServer,
+  ]);
 
   // 1초 카운트다운 타이머 및 만료 자동 해제
   useEffect(() => {
@@ -134,9 +180,33 @@ export function usePinLockout({
   }, [enabled, cooldown.lockedUntil, normalizedScope]);
 
   const isLockedOut = cooldown.lockedUntil > nowMs;
+  wasLockedRef.current = isLockedOut;
   const remainingMs = Math.max(0, cooldown.lockedUntil - nowMs);
   const remainingText = formatKoreanLockoutRemaining(remainingMs);
   const lockBannerMessage = `보안을 위해 ${remainingText} 동안 입력이 제한됩니다.`;
+
+  // 잠금 상태 중 서버 해제 여부를 주기적으로 폴링 (+ 탭 복귀/포커스 시 즉시 확인)
+  useEffect(() => {
+    if (!enabled || !isLockedOut || pollWhileLockedMs <= 0) return;
+
+    const timer = window.setInterval(() => {
+      void syncFromServer();
+    }, pollWhileLockedMs);
+
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void syncFromServer();
+      }
+    };
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+    };
+  }, [enabled, isLockedOut, pollWhileLockedMs, syncFromServer]);
   const remainingAttempts = isLockedOut
     ? 0
     : Math.max(1, LOGIN_MAX_FAILURES - cooldown.failCount);
@@ -246,5 +316,6 @@ export function usePinLockout({
     remainingAttempts,
     applyPinError,
     resetLockout,
+    syncFromServer,
   };
 }

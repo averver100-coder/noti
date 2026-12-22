@@ -7,10 +7,12 @@ import {
   ExternalLink,
   FileSpreadsheet,
   Loader2,
+  Lock,
   Monitor,
   RefreshCw,
   Search,
   Trash2,
+  Unlock,
   X,
 } from 'lucide-react';
 import { buildClassroomUrl } from '../../constants/config';
@@ -28,6 +30,7 @@ import { classifyBoardConnection } from './BoardConnectionBadge';
 interface BoardManagerTabProps {
   boards: BoardDevice[];
   devices?: RegisteredDevice[];
+  lockedPinCount?: number;
   loading: boolean;
   isSuperAdmin?: boolean;
   onRefresh: () => void;
@@ -39,6 +42,12 @@ interface BoardManagerTabProps {
     deviceName?: string,
   ) => Promise<void>;
   onDeleteDevice?: (deviceId: string) => Promise<void>;
+  onUnlockRoomPin?: (params: {
+    deviceId?: string;
+    roomId?: string;
+    label: string;
+  }) => Promise<void>;
+  onUnlockAllPins?: () => Promise<void>;
   onPreviewRoom: (roomCode: string) => void;
 }
 
@@ -52,9 +61,17 @@ const MODAL_FILTER_CHIPS: { id: RoomFilterGroup; label: string }[] = [
   { id: 'special', label: '특별실' },
 ];
 
+function formatLockMinSec(totalSec: number): string {
+  const safe = Math.max(1, Math.ceil(totalSec));
+  const min = Math.floor(safe / 60);
+  const sec = safe % 60;
+  return `${min}분 ${sec}초`;
+}
+
 export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
   boards,
   devices = [],
+  lockedPinCount = 0,
   loading,
   isSuperAdmin = true,
   onRefresh,
@@ -62,6 +79,8 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
   onDeleteBoard,
   onUpdateDeviceRoom,
   onDeleteDevice,
+  onUnlockRoomPin,
+  onUnlockAllPins,
   onPreviewRoom,
 }) => {
   const [search, setSearch] = useState('');
@@ -69,7 +88,10 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [deletingCode, setDeletingCode] = useState<string | null>(null);
   const [deletingDeviceId, setDeletingDeviceId] = useState<string | null>(null);
+  const [unlockingKey, setUnlockingKey] = useState<string | null>(null);
+  const [unlockingAll, setUnlockingAll] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [lockSnapshotMs, setLockSnapshotMs] = useState<number>(() => Date.now());
 
   // 원격 학급 변경 모달 상태
   const [editingDevice, setEditingDevice] = useState<RegisteredDevice | null>(null);
@@ -81,13 +103,39 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
   const [submittingRoomChange, setSubmittingRoomChange] = useState<boolean>(false);
   const [modalError, setModalError] = useState<string>('');
 
+  const hasAnyLockedRow = useMemo(() => {
+    return (
+      devices.some((d) => d.isLocked && (d.lockRemainingSec || 0) > 0) ||
+      boards.some((b) => b.isLocked && (b.lockRemainingSec || 0) > 0)
+    );
+  }, [boards, devices]);
+
   useEffect(() => {
-    setNowMs(Date.now());
+    const now = Date.now();
+    setNowMs(now);
+    setLockSnapshotMs(now);
+    const intervalMs = hasAnyLockedRow ? 1000 : 10000;
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
-    }, 10000);
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [boards, devices]);
+  }, [boards, devices, hasAnyLockedRow]);
+
+  const getLiveLockRemainingSec = (isLocked?: boolean, lockRemainingSec?: number): number => {
+    if (!isLocked || !lockRemainingSec || lockRemainingSec <= 0) return 0;
+    const elapsedSec = Math.max(0, (nowMs - lockSnapshotMs) / 1000);
+    return Math.max(0, Math.ceil(lockRemainingSec - elapsedSec));
+  };
+
+  const totalLockedCount = useMemo(() => {
+    const lockedDevCount = devices.filter(
+      (d) => getLiveLockRemainingSec(d.isLocked, d.lockRemainingSec) > 0,
+    ).length;
+    const lockedBoardCount = boards.filter(
+      (b) => getLiveLockRemainingSec(b.isLocked, b.lockRemainingSec) > 0,
+    ).length;
+    return Math.max(lockedPinCount, lockedDevCount, lockedBoardCount);
+  }, [boards, devices, lockedPinCount, nowMs, lockSnapshotMs]);
 
   useEffect(() => {
     if (!editingDevice) return;
@@ -292,6 +340,31 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
     }
   };
 
+  const handleUnlockRow = async (params: {
+    deviceId?: string;
+    roomId?: string;
+    label: string;
+  }) => {
+    if (!onUnlockRoomPin) return;
+    const key = params.deviceId ? `dev:${params.deviceId}` : `room:${params.roomId || ''}`;
+    setUnlockingKey(key);
+    try {
+      await onUnlockRoomPin(params);
+    } finally {
+      setUnlockingKey(null);
+    }
+  };
+
+  const handleUnlockAllClick = async () => {
+    if (!onUnlockAllPins || unlockingAll) return;
+    setUnlockingAll(true);
+    try {
+      await onUnlockAllPins();
+    } finally {
+      setUnlockingAll(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* 3단계 전원·화면 상태 요약 지표 스트립 */}
@@ -369,6 +442,22 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
                 />
               </div>
 
+              {totalLockedCount > 0 && onUnlockAllPins && (
+                <button
+                  type="button"
+                  disabled={unlockingAll}
+                  onClick={() => void handleUnlockAllClick()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {unlockingAll ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Unlock className="h-3.5 w-3.5" />
+                  )}
+                  전체 잠금 해제
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onRefresh}
@@ -424,10 +513,19 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
                             ? 'bg-amber-400'
                             : 'bg-red-500';
 
+                      const liveLockSec = getLiveLockRemainingSec(
+                        device.isLocked,
+                        device.lockRemainingSec,
+                      );
+                      const isRowLocked = liveLockSec > 0;
+                      const unlockKey = `dev:${device.deviceId}`;
+
                       return (
                         <tr
                           key={device.deviceId}
-                          className="hover:bg-slate-50/70 transition-colors"
+                          className={`transition-colors ${
+                            isRowLocked ? 'bg-rose-50/40 hover:bg-rose-50/70' : 'hover:bg-slate-50/70'
+                          }`}
                         >
                           <td className="px-6 py-3.5 whitespace-nowrap">
                             <div className="flex flex-col gap-0.5">
@@ -459,18 +557,47 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
                               : '통신 이력 없음'}
                           </td>
                           <td className="px-4 py-3.5 whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-bold ${badgeStyle}`}
-                            >
+                            <div className="flex flex-col items-start gap-1.5">
                               <span
-                                className={`h-2 w-2 rounded-full ${dotStyle}`}
-                                aria-hidden="true"
-                              />
-                              {statusLabel}
-                            </span>
+                                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-bold ${badgeStyle}`}
+                              >
+                                <span
+                                  className={`h-2 w-2 rounded-full ${dotStyle}`}
+                                  aria-hidden="true"
+                                />
+                                {statusLabel}
+                              </span>
+                              {isRowLocked && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 font-mono-tabular text-[11px] font-bold text-rose-700">
+                                  <Lock className="h-3 w-3 shrink-0" />
+                                  잠김 (남은 시간 {formatLockMinSec(liveLockSec)})
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-6 py-3.5 text-right whitespace-nowrap">
                             <div className="inline-flex items-center justify-end gap-1.5">
+                              {isRowLocked && onUnlockRoomPin && (
+                                <button
+                                  type="button"
+                                  disabled={unlockingKey === unlockKey}
+                                  onClick={() =>
+                                    void handleUnlockRow({
+                                      deviceId: device.deviceId,
+                                      roomId: device.roomId,
+                                      label: displayRoomName,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-50 transition-colors cursor-pointer"
+                                >
+                                  {unlockingKey === unlockKey ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Unlock className="h-3.5 w-3.5" />
+                                  )}
+                                  잠금 해제
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => openRemoteChangeModal(device)}
@@ -526,6 +653,22 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
                 className="w-52 rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none"
               />
             </div>
+
+            {isSuperAdmin && totalLockedCount > 0 && onUnlockAllPins && (
+              <button
+                type="button"
+                disabled={unlockingAll}
+                onClick={() => void handleUnlockAllClick()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {unlockingAll ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Unlock className="h-3.5 w-3.5" />
+                )}
+                전체 잠금 해제
+              </button>
+            )}
 
             <button
               type="button"
@@ -590,8 +733,19 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
                         ? 'bg-amber-400'
                         : 'bg-red-500';
 
+                  const liveLockSec = isSuperAdmin
+                    ? getLiveLockRemainingSec(board.isLocked, board.lockRemainingSec)
+                    : 0;
+                  const isRowLocked = liveLockSec > 0;
+                  const unlockKey = `room:${board.roomCode}`;
+
                   return (
-                    <tr key={board.roomCode} className="hover:bg-slate-50/70 transition-colors">
+                    <tr
+                      key={board.roomCode}
+                      className={`transition-colors ${
+                        isRowLocked ? 'bg-rose-50/40 hover:bg-rose-50/70' : 'hover:bg-slate-50/70'
+                      }`}
+                    >
                       <td className="px-6 py-3.5 font-mono-tabular text-xs font-bold text-slate-900 whitespace-nowrap">
                         {board.roomCode}
                       </td>
@@ -618,15 +772,43 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
                           : '미접속'}
                       </td>
                       <td className="px-4 py-3.5 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-bold ${badgeStyle}`}
-                        >
-                          <span className={`h-2 w-2 rounded-full ${dotStyle}`} aria-hidden="true" />
-                          {statusLabel}
-                        </span>
+                        <div className="flex flex-col items-start gap-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-bold ${badgeStyle}`}
+                          >
+                            <span className={`h-2 w-2 rounded-full ${dotStyle}`} aria-hidden="true" />
+                            {statusLabel}
+                          </span>
+                          {isRowLocked && (
+                            <span className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2 py-0.5 font-mono-tabular text-[11px] font-bold text-rose-700">
+                              <Lock className="h-3 w-3 shrink-0" />
+                              잠김 (남은 시간 {formatLockMinSec(liveLockSec)})
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-6 py-3.5 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1.5">
+                          {isSuperAdmin && isRowLocked && onUnlockRoomPin && (
+                            <button
+                              type="button"
+                              disabled={unlockingKey === unlockKey}
+                              onClick={() =>
+                                void handleUnlockRow({
+                                  roomId: board.roomCode,
+                                  label: board.roomName || board.roomCode,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-50 cursor-pointer"
+                            >
+                              {unlockingKey === unlockKey ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Unlock className="h-3.5 w-3.5" />
+                              )}
+                              잠금 해제
+                            </button>
+                          )}
                           {isSuperAdmin && primaryDevice && onUpdateDeviceRoom && (
                             <button
                               type="button"

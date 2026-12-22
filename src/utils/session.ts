@@ -182,13 +182,13 @@ export function saveSession(
   };
 
   const now = Date.now();
-  const expiresAt =
-    options?.preserveExpiresAt &&
+  const hasValidServerExpiry =
     typeof session.expiresAt === 'number' &&
     Number.isFinite(session.expiresAt) &&
-    session.expiresAt > now
-      ? session.expiresAt
-      : now + SESSION_TTL_MS;
+    session.expiresAt > now;
+  const expiresAt = hasValidServerExpiry
+    ? Math.min(session.expiresAt as number, now + SESSION_TTL_MS)
+    : now + SESSION_TTL_MS;
 
   const payload: StoredAuthSession = {
     token: session.token.trim(),

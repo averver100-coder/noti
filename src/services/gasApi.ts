@@ -263,6 +263,7 @@ export async function loginUser(
 export async function verifyClassSetupPin(
   gasUrl: string,
   pin: string,
+  options?: { deviceId?: string; roomId?: string },
 ): Promise<{
   ok: boolean;
   setupToken?: string;
@@ -281,6 +282,8 @@ export async function verifyClassSetupPin(
   }>(gasUrl, {
     action: 'verifyClassSetupPin',
     pin: pin.trim(),
+    ...(options?.deviceId?.trim() ? { deviceId: options.deviceId.trim() } : {}),
+    ...(options?.roomId?.trim() ? { roomId: options.roomId.trim() } : {}),
   });
 }
 
@@ -304,10 +307,18 @@ export async function registerClassroomDevice(
 
 export async function fetchPinLockStatus(
   gasUrl: string,
-  params: { scope?: 'class_setup'; userId?: string; identifier?: string },
+  params: {
+    scope?: 'class_setup';
+    deviceId?: string;
+    roomId?: string;
+    userId?: string;
+    identifier?: string;
+  },
 ): Promise<PinLockStatusResponse> {
   const query: Record<string, string> = { action: 'pinLockStatus' };
   if (params.scope) query.scope = params.scope;
+  if (params.deviceId?.trim()) query.deviceId = params.deviceId.trim();
+  if (params.roomId?.trim()) query.roomId = params.roomId.trim();
   if (params.userId?.trim()) query.userId = params.userId.trim();
   if (params.identifier?.trim()) query.identifier = params.identifier.trim();
   const url = buildGetUrl(gasUrl, query);
@@ -633,6 +644,36 @@ export async function deleteRegisteredDevice(
     action: 'deleteDevice',
     authToken,
     deviceId: deviceId.trim(),
+  });
+}
+
+export async function unlockRoomPin(
+  gasUrl: string,
+  authToken: string,
+  params: { roomId?: string; deviceId?: string },
+) {
+  return postJsonGas<{
+    ok: boolean;
+    message?: string;
+    clearedCount?: number;
+    version: string;
+  }>(gasUrl, {
+    action: 'unlockRoomPin',
+    authToken,
+    ...(params.deviceId?.trim() ? { deviceId: params.deviceId.trim() } : {}),
+    ...(params.roomId?.trim() ? { roomId: params.roomId.trim() } : {}),
+  });
+}
+
+export async function unlockAllPins(gasUrl: string, authToken: string) {
+  return postJsonGas<{
+    ok: boolean;
+    message?: string;
+    clearedCount?: number;
+    version: string;
+  }>(gasUrl, {
+    action: 'unlockAllPins',
+    authToken,
   });
 }
 

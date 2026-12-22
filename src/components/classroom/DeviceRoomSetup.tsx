@@ -78,15 +78,19 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
   const [pinError, setPinError] = useState<string>('');
   const [confirmingRoom, setConfirmingRoom] = useState<boolean>(false);
 
+  const [checkingUnlock, setCheckingUnlock] = useState<boolean>(false);
+
   const {
     isLockedOut,
     lockBannerTitle,
     lockBannerMessage,
     applyPinError,
     resetLockout,
+    syncFromServer,
   } = usePinLockout({
-    scopeKey: 'class_setup',
-    serverScope: 'class_setup',
+    scopeKey: `device:${deviceId}`,
+    serverDeviceId: deviceId,
+    pollWhileLockedMs: 5000,
     enabled: !isSetupVerified,
     onUnlock: () => setPinError(''),
   });
@@ -99,8 +103,21 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
   const [manualRoomInput, setManualRoomInput] = useState<string>('');
   const [pendingRoom, setPendingRoom] = useState<PublicRoom | null>(null);
 
+  const handleCheckUnlockStatus = async () => {
+    if (checkingUnlock) return;
+    setCheckingUnlock(true);
+    try {
+      const res = await syncFromServer();
+      if (res && !res.locked) {
+        setPinError('');
+      }
+    } finally {
+      setCheckingUnlock(false);
+    }
+  };
+
   const attemptVerifySetupPin = async (pinToVerify: string) => {
-    if (verifyingPin || isLockedOut) return;
+    if (verifyingPin) return;
 
     const currentUrl = getStoredGasUrl();
     if (!currentUrl) {
@@ -116,7 +133,9 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
     setVerifyingPin(true);
     setPinError('');
     try {
-      const res = await verifyClassSetupPin(currentUrl, pinToVerify);
+      const res = await verifyClassSetupPin(currentUrl, pinToVerify, {
+        deviceId,
+      });
       if (res.ok) {
         resetLockout();
         setSetupPin('');
@@ -139,7 +158,7 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
     const digits = raw.replace(/\D/g, '').slice(0, 4);
     setSetupPin(digits);
     if (pinError) setPinError('');
-    if (digits.length === 4 && !isLockedOut && getStoredGasUrl()) {
+    if (digits.length === 4 && getStoredGasUrl()) {
       void attemptVerifySetupPin(digits);
     }
   };
@@ -337,12 +356,28 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
             {isLockedOut && (
               <div
                 role="alert"
-                className="flex items-start gap-2.5 rounded-xl border border-rose-500/50 bg-rose-500/15 p-3.5 text-xs text-rose-200 break-keep"
+                className="flex flex-col gap-2.5 rounded-xl border border-rose-500/50 bg-rose-500/15 p-3.5 text-xs text-rose-200 break-keep"
               >
-                <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
-                <div>
-                  <p className="font-bold text-rose-100">{lockBannerTitle}</p>
-                  <p className="mt-0.5 font-mono-tabular text-rose-200">{lockBannerMessage}</p>
+                <div className="flex items-start gap-2.5">
+                  <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+                  <div className="flex-1">
+                    <p className="font-bold text-rose-100">{lockBannerTitle}</p>
+                    <p className="mt-0.5 font-mono-tabular text-rose-200">{lockBannerMessage}</p>
+                    <p className="mt-1 text-[11px] text-rose-200/80">
+                      최고관리자가 원격으로 잠금을 해제하면 자동으로 열리며, 바로 PIN을 다시 입력해 확인할 수도 있습니다.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={checkingUnlock}
+                    onClick={() => void handleCheckUnlockStatus()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/50 bg-rose-500/20 px-3 py-1.5 text-[11px] font-bold text-rose-100 hover:bg-rose-500/30 disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${checkingUnlock ? 'animate-spin' : ''}`} />
+                    {checkingUnlock ? '확인 중...' : '잠금 해제 여부 확인'}
+                  </button>
                 </div>
               </div>
             )}
@@ -366,7 +401,7 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
                     maxLength={4}
                     autoComplete="off"
                     autoFocus
-                    disabled={verifyingPin || isLockedOut || !gasUrl}
+                    disabled={verifyingPin || !gasUrl}
                     value={setupPin}
                     onChange={(e) => handleSetupPinInputChange(e.target.value)}
                     placeholder="••••"
@@ -395,7 +430,7 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
 
               <button
                 type="submit"
-                disabled={verifyingPin || isLockedOut || !gasUrl}
+                disabled={verifyingPin || !gasUrl}
                 className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 text-sm font-bold text-white shadow-lg shadow-sky-950/50 hover:bg-sky-500 disabled:opacity-50 transition-colors cursor-pointer"
               >
                 {verifyingPin ? (

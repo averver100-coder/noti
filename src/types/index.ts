@@ -75,6 +75,9 @@ export interface BoardDevice {
   lastSeen: string;
   status: '온라인' | '오프라인';
   screenState?: 'visible' | 'hidden' | '';
+  isLocked?: boolean;
+  failCount?: number;
+  lockRemainingSec?: number;
 }
 
 export interface RegisteredDevice {
@@ -84,6 +87,9 @@ export interface RegisteredDevice {
   lastSeen: string;
   status: '온라인' | '오프라인';
   screenState?: 'visible' | 'hidden' | '';
+  isLocked?: boolean;
+  failCount?: number;
+  lockRemainingSec?: number;
 }
 
 export interface AckLog {
@@ -119,6 +125,8 @@ export type AuditActionType =
   | 'PIN초기화요청'
   | 'PIN초기화승인'
   | 'PIN초기화반려'
+  | 'PIN잠금해제'
+  | 'PIN전체잠금해제'
   | 'PIN잠금'
   | '기기등록'
   | '원격학급변경'
@@ -259,6 +267,7 @@ export interface PingResponse {
 export interface LoginResponse {
   ok: boolean;
   token?: string;
+  expiresAt?: number;
   user?: AuthUser;
   authFailed?: boolean;
   locked?: boolean;
@@ -372,6 +381,7 @@ export interface AdminSyncResponse {
   auditLogs?: AuditLog[];
   users?: AuthUser[];
   pinResetRequests?: PinResetRequest[];
+  lockedPinCount?: number;
   systemSettings?: SystemSettings;
   error?: string;
 }
