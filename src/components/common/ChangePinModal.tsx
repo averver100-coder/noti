@@ -101,16 +101,16 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
       return;
     }
 
-    if (!/^\d{4}$/.test(currentPin)) {
-      setError('현재 사용 중인 PIN 숫자 4자리를 입력해 주세요.');
+    if (!/^\d{4,6}$/.test(currentPin)) {
+      setError('PIN 번호는 숫자 4~6자리로 입력해 주세요.');
       return;
     }
-    if (!/^\d{4}$/.test(newPin)) {
-      setError('새 PIN 번호를 숫자 4자리로 입력해 주세요.');
+    if (!/^\d{4,6}$/.test(newPin)) {
+      setError('PIN 번호는 숫자 4~6자리로 입력해 주세요.');
       return;
     }
-    if (!/^\d{4}$/.test(confirmPin)) {
-      setError('새 PIN 확인 번호 4자리를 입력해 주세요.');
+    if (!/^\d{4,6}$/.test(confirmPin)) {
+      setError('PIN 번호는 숫자 4~6자리로 입력해 주세요.');
       return;
     }
     if (newPin !== confirmPin) {
@@ -118,7 +118,7 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
       return;
     }
     if (currentPin === newPin) {
-      setError('새 PIN 번호는 현재 PIN과 다른 4자리 숫자로 입력해 주세요.');
+      setError('새 PIN 번호는 현재 PIN과 다른 4~6자리 숫자로 입력해 주세요.');
       return;
     }
 
@@ -166,7 +166,7 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
             </div>
             <div>
               <h2 id="change-pin-modal-title" className="font-display text-base font-bold">
-                개인 PIN 4자리 변경
+                개인 PIN 변경 (4~6자리)
               </h2>
               <p className="text-[11px] text-slate-300">
                 {isPreLogin
@@ -189,8 +189,8 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
         <form onSubmit={(e) => void handleSubmit(e)} className="p-5 sm:p-6 space-y-4">
           <p className="text-xs leading-relaxed text-slate-600 break-keep">
             {isPreLogin
-              ? '등록된 이름(또는 ID)과 현재 PIN 번호를 확인한 뒤 새로 사용할 숫자 4자리 PIN 번호를 입력해 주세요.'
-              : '현재 PIN 번호를 확인한 뒤 새로 사용할 숫자 4자리 PIN 번호를 입력해 주세요.'}
+              ? '등록된 이름(또는 ID)과 현재 PIN 번호를 확인한 뒤 새로 사용할 숫자 4~6자리 PIN 번호를 입력해 주세요.'
+              : '현재 PIN 번호를 확인한 뒤 새로 사용할 숫자 4~6자리 PIN 번호를 입력해 주세요.'}
           </p>
 
           {isLockedOut && (
@@ -239,7 +239,7 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
               className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-700"
             >
               <Lock className="h-3.5 w-3.5 text-slate-400" />
-              현재 PIN 4자리
+              현재 PIN (4~6자리)
             </label>
             <div className="relative">
               <input
@@ -247,16 +247,16 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
                 type={showCurrent ? 'text' : 'password'}
                 inputMode="numeric"
                 pattern="[0-9]*"
-                maxLength={4}
+                maxLength={6}
                 autoComplete="current-password"
                 autoFocus={!isPreLogin}
                 disabled={submitting || isLockedOut}
                 value={currentPin}
                 onChange={(e) => {
-                  setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                  setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 6));
                   setError('');
                 }}
-                placeholder="현재 숫자 4자리"
+                placeholder="현재 숫자 4~6자리"
                 className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 pl-3.5 pr-10 text-sm font-mono-tabular tracking-widest text-slate-900 placeholder:font-sans placeholder:tracking-normal placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 disabled:opacity-50"
               />
               <button
@@ -277,7 +277,7 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
               className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-700"
             >
               <KeyRound className="h-3.5 w-3.5 text-sky-600" />
-              새 PIN 4자리
+              새 PIN (4~6자리)
             </label>
             <div className="relative">
               <input
@@ -285,15 +285,15 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
                 type={showNew ? 'text' : 'password'}
                 inputMode="numeric"
                 pattern="[0-9]*"
-                maxLength={4}
+                maxLength={6}
                 autoComplete="new-password"
                 disabled={submitting || isLockedOut}
                 value={newPin}
                 onChange={(e) => {
-                  setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                  setNewPin(e.target.value.replace(/\D/g, '').slice(0, 6));
                   setError('');
                 }}
-                placeholder="새 숫자 4자리"
+                placeholder="새 숫자 4~6자리"
                 className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 pl-3.5 pr-10 text-sm font-mono-tabular tracking-widest text-slate-900 placeholder:font-sans placeholder:tracking-normal placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 disabled:opacity-50"
               />
               <button
@@ -314,7 +314,7 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
               className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-700"
             >
               <KeyRound className="h-3.5 w-3.5 text-emerald-600" />
-              새 PIN 4자리 확인
+              새 PIN 확인 (4~6자리)
             </label>
             <div className="relative">
               <input
@@ -322,15 +322,15 @@ export const ChangePinModal: React.FC<ChangePinModalProps> = ({
                 type={showConfirm ? 'text' : 'password'}
                 inputMode="numeric"
                 pattern="[0-9]*"
-                maxLength={4}
+                maxLength={6}
                 autoComplete="new-password"
                 disabled={submitting || isLockedOut}
                 value={confirmPin}
                 onChange={(e) => {
-                  setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                  setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 6));
                   setError('');
                 }}
-                placeholder="새 숫자 4자리 다시 입력"
+                placeholder="새 숫자 4~6자리 다시 입력"
                 className="h-11 w-full rounded-xl border border-slate-300 bg-slate-50 pl-3.5 pr-10 text-sm font-mono-tabular tracking-widest text-slate-900 placeholder:font-sans placeholder:tracking-normal placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 disabled:opacity-50"
               />
               <button

@@ -3493,18 +3493,18 @@ function doPost(e) {
       });
     }
 
-    // 0-3) 개인 PIN 4자리 변경 (로그인 세션 또는 로그인 전 ID+현재PIN 본인 인증 모두 지원)
-    if (action === 'changePin') {
+    // 0-3) 개인 PIN 변경 (4~6자리, 로그인 세션 또는 로그인 전 ID+현재PIN 본인 인증 모두 지원)
+    if (action === 'changePin' || action === 'updateUserPin') {
       const cleanToken = normalizeText_(payload.authToken);
-      const currentPin = normalizeText_(payload.currentPin);
-      const newPin = normalizeText_(payload.newPin);
+      const currentPin = String(payload.currentPin === null || payload.currentPin === undefined ? '' : payload.currentPin).trim();
+      const newPin = String(payload.newPin === null || payload.newPin === undefined ? '' : payload.newPin).trim();
       const nowMs = now.getTime();
 
-      if (!/^\d{4}$/.test(currentPin) || !/^\d{4}$/.test(newPin)) {
-        return jsonOutput_({ ok: false, error: '현재 PIN과 새 PIN을 모두 숫자 4자리로 입력해 주세요.' });
+      if (!/^\d{4,6}$/.test(currentPin) || !/^\d{4,6}$/.test(newPin)) {
+        return jsonOutput_({ ok: false, error: 'PIN 번호는 숫자 4~6자리로 입력해 주세요.' });
       }
       if (currentPin === newPin) {
-        return jsonOutput_({ ok: false, error: '새 PIN 번호는 현재 PIN과 다른 숫자 4자리로 입력해 주세요.' });
+        return jsonOutput_({ ok: false, error: '새 PIN 번호는 현재 PIN과 다른 4~6자리 숫자로 입력해 주세요.' });
       }
 
       let targetUser = null;
@@ -3563,6 +3563,7 @@ function doPost(e) {
       const newPinHash = hashPinValue_(newPin);
       userSheet.getRange(targetUser.rowIndex, 4).setNumberFormat('@').setValue('');
       userSheet.getRange(targetUser.rowIndex, 8).setNumberFormat('@').setValue(newPinHash);
+      SpreadsheetApp.flush();
 
       const targetActor = formatActorLabel_(targetUser);
       writeAuditLog_(
@@ -4491,12 +4492,10 @@ function doPost(e) {
       if (!userId || !name) {
         return jsonOutput_({ ok: false, error: '사용자ID와 이름을 모두 입력해 주세요.' });
       }
-      if (pin && !(role === 'SUPER' ? /^\d{4,6}$/.test(pin) : /^\d{4}$/.test(pin))) {
+      if (pin && !/^\d{4,6}$/.test(pin)) {
         return jsonOutput_({
           ok: false,
-          error: role === 'SUPER'
-            ? '최고관리자 PIN 번호는 숫자 4~6자리로 입력해 주세요.'
-            : 'PIN 번호는 숫자 4자리로 입력해 주세요.'
+          error: 'PIN 번호는 숫자 4~6자리로 입력해 주세요.'
         });
       }
 
