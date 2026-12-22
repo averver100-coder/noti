@@ -310,7 +310,8 @@ function ensureSystemSettingsSheet_(ss) {
     ['widgetOrder', DEFAULT_WIDGET_ORDER_, '대기 화면 위젯 카드 표시 순서 (weather,meal,timetable)'],
     ['standbyTheme', DEFAULT_STANDBY_THEME_, '교실 대기 화면 배경 컬러 테마 (하위 호환 키)'],
     ['selectedTheme', DEFAULT_STANDBY_THEME_, '교실 대기 화면 수동 지정 배경 컬러 테마 (navy, emerald, black, indigo, charcoal)'],
-    ['autoThemeEnabled', 'FALSE', '일일 테마 자동 변경 활성화 여부 (KST 자정 기준 5종 순환)']
+    ['autoThemeEnabled', 'FALSE', '일일 테마 자동 변경 활성화 여부 (KST 자정 기준 5종 순환)'],
+    ['CLASS_MASTER_PIN', '2026', '교실 단말기(/class) 초기 세팅 전용 마스터키 (4~6자리 숫자)']
   ];
 
   const rowsToAppend = [];
@@ -588,6 +589,8 @@ function readSystemSettings_(ss) {
 
   const result = {};
   Object.keys(map).forEach(function (k) {
+    // 보안: 교실 세팅 마스터키는 서버 내부 검증 전용이므로 공개/클라이언트 설정 응답에서 제외
+    if (k === 'CLASS_MASTER_PIN') return;
     result[k] = map[k];
   });
 
@@ -653,7 +656,8 @@ function upsertSystemSettings_(ss, patch) {
     widgetOrder: '대기 화면 위젯 카드 표시 순서 (weather,meal,timetable)',
     standbyTheme: '교실 대기 화면 배경 컬러 테마 (하위 호환 키)',
     selectedTheme: '교실 대기 화면 수동 지정 배경 컬러 테마 (navy, emerald, black, indigo, charcoal)',
-    autoThemeEnabled: '일일 테마 자동 변경 활성화 여부 (KST 자정 기준 5종 순환)'
+    autoThemeEnabled: '일일 테마 자동 변경 활성화 여부 (KST 자정 기준 5종 순환)',
+    CLASS_MASTER_PIN: '교실 단말기(/class) 초기 세팅 전용 마스터키 (4~6자리 숫자)'
   };
 
   Object.keys(patch).forEach(function (key) {
@@ -960,6 +964,37 @@ function verifyClassSetupPinCredential_(u, inputPin) {
   }
   const storedPin = String(u.pin === null || u.pin === undefined ? '' : u.pin).trim();
   return Boolean(storedPin && timingSafeEqual_(storedPin, cleanInput));
+}
+
+/**
+ * 교실 초기 세팅(/class) 전용 마스터키 조회 (캐시 우회, 최신 시트 값 직접 조회)
+ * - '설정' 또는 '환경설정' 탭에 CLASS_MASTER_PIN 행이 있으면 우선 조회하고,
+ *   없으면 기본 시스템설정(SHEET_SETTINGS) 시트의 CLASS_MASTER_PIN 값을 조회합니다.
+ */
+function readClassMasterPin_(ss) {
+  ensureSystemSettingsSheet_(ss);
+  SpreadsheetApp.flush();
+
+  const candidateSheetNames = ['설정', '환경설정', SHEET_SETTINGS];
+  for (let s = 0; s < candidateSheetNames.length; s++) {
+    const sheet = ss.getSheetByName(candidateSheetNames[s]);
+    if (!sheet) continue;
+    const lastRow = sheet.getLastRow();
+    if (lastRow < 2) continue;
+    const range = sheet.getRange(2, 1, lastRow - 1, 2);
+    const rawValues = range.getValues();
+    const displayValues = range.getDisplayValues();
+    for (let i = 0; i < rawValues.length; i++) {
+      const key = String(rawValues[i][0] === null || rawValues[i][0] === undefined ? '' : rawValues[i][0]).trim();
+      if (key === 'CLASS_MASTER_PIN') {
+        const displayVal = displayValues[i][1] !== undefined && displayValues[i][1] !== ''
+          ? String(displayValues[i][1]).trim()
+          : String(rawValues[i][1] === null || rawValues[i][1] === undefined ? '' : rawValues[i][1]).trim();
+        return displayVal;
+      }
+    }
+  }
+  return '';
 }
 
 /**
@@ -3079,7 +3114,7 @@ function doPost(e) {
       });
     }
 
-    // 0-0-1) /class 교실 전자칠판·교탁 PC 초기 세팅 시 교직원 4자리 PIN 검증 (반/기기별 독립 잠금)
+    // 0-0-1) /class 교실 전자칠판·교탁 PC 초기 세팅 시 PIN/마스터키(4~6자리) 검증 (반/기기별 독립 잠금)
     if (action === 'verifyClassSetupPin') {
       const pin = String(payload.pin === null || payload.pin === undefined ? '' : payload.pin).trim();
       const deviceId = sanitizeDeviceId_(payload.deviceId);
@@ -3102,23 +3137,38 @@ function doPost(e) {
         });
       }
 
-      if (!/^\d{4}$/.test(pin)) {
+      if (!/^\d{4,6}$/.test(pin)) {
         return jsonOutput_({
           ok: false,
           authFailed: true,
-          error: '교직원 PIN 번호 4자리를 입력해 주세요.'
+          error: '교직원 PIN 또는 마스터키 (4~6자리)를 입력해 주세요.'
         });
       }
 
-      const users = readUsers_(ss);
       let matched = null;
-      for (let i = 0; i < users.length; i++) {
-        const u = users[i];
-        if (!u.active) continue;
-        if (u.role !== 'TEACHER' && u.role !== 'ADMIN' && u.role !== 'SUPER') continue;
-        if (!verifyClassSetupPinCredential_(u, pin)) continue;
-        matched = u;
-        break;
+
+      // 1순위: 설정 시트의 CLASS_MASTER_PIN 마스터키 우선 확인 (캐시 없이 최신 시트 값 조회)
+      const masterPin = readClassMasterPin_(ss);
+      if (masterPin && timingSafeEqual_(masterPin, pin)) {
+        matched = {
+          userId: 'CLASS_MASTER_PIN',
+          name: '마스터키(최고관리자)',
+          department: '',
+          role: 'SUPER'
+        };
+      }
+
+      // 2순위: 기존 교직원 PIN 확인 (사용자목록 시트 최신 값 조회, H열 해시 또는 H열 공란 시 D열 평문)
+      if (!matched) {
+        const users = readUsers_(ss);
+        for (let i = 0; i < users.length; i++) {
+          const u = users[i];
+          if (!u.active) continue;
+          if (u.role !== 'TEACHER' && u.role !== 'ADMIN' && u.role !== 'SUPER') continue;
+          if (!verifyClassSetupPinCredential_(u, pin)) continue;
+          matched = u;
+          break;
+        }
       }
 
       if (!matched) {

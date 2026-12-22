@@ -125,8 +125,8 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
       return;
     }
 
-    if (!/^\d{4}$/.test(pinToVerify)) {
-      setPinError('교직원 PIN 번호 4자리를 입력해 주세요.');
+    if (!/^\d{4,6}$/.test(pinToVerify)) {
+      setPinError('교직원 PIN 또는 마스터키 (4~6자리)를 입력해 주세요.');
       return;
     }
 
@@ -144,7 +144,7 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
         return;
       }
       setSetupPin('');
-      setPinError(res.error || '교직원 PIN 번호가 일치하지 않습니다.');
+      setPinError(res.error || 'PIN 번호가 올바르지 않습니다.');
     } catch (err) {
       setSetupPin('');
       const result = applyPinError(err, 'PIN 번호가 올바르지 않습니다.');
@@ -155,10 +155,10 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
   };
 
   const handleSetupPinInputChange = (raw: string) => {
-    const digits = raw.replace(/\D/g, '').slice(0, 4);
+    const digits = raw.replace(/\D/g, '').slice(0, 6);
     setSetupPin(digits);
     if (pinError) setPinError('');
-    if (digits.length === 4 && getStoredGasUrl()) {
+    if (digits.length === 6 && getStoredGasUrl()) {
       void attemptVerifySetupPin(digits);
     }
   };
@@ -322,10 +322,10 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
                 /class · 미등록 교실 단말기 보호
               </span>
               <h2 className="font-display text-lg sm:text-xl font-extrabold text-white break-keep">
-                교실 기기 초기 세팅 인증 (교직원 PIN 4자리)
+                교실 기기 초기 세팅 인증
               </h2>
               <p className="text-xs sm:text-sm leading-relaxed text-slate-300 break-keep [text-wrap:balance]">
-                학생이나 외부인의 임의 교실 설정을 막기 위해 교직원 확인이 필요합니다. 등록된 교직원의 개인 PIN 4자리를 입력해 주세요.
+                학생이나 외부인의 임의 교실 설정을 막기 위해 인증이 필요합니다. 교직원 PIN 또는 마스터키 (4~6자리)를 입력해 주세요.
               </p>
             </div>
 
@@ -338,7 +338,7 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
                       Google Apps Script 서버 주소가 아직 연결되지 않았습니다.
                     </p>
                     <p className="mt-0.5 text-amber-300/90">
-                      먼저 GAS 웹 앱 URL을 연결한 뒤 교직원 PIN 4자리로 교실 세팅을 진행하세요.
+                      먼저 GAS 웹 앱 URL을 연결한 뒤 교직원 PIN 또는 마스터키(4~6자리)로 교실 세팅을 진행하세요.
                     </p>
                   </div>
                 </div>
@@ -389,7 +389,7 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
                   className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-300"
                 >
                   <KeyRound className="h-3.5 w-3.5 text-amber-400" />
-                  교직원 PIN 4자리
+                  교직원 PIN 또는 마스터키 (4~6자리)
                 </label>
                 <div className="relative">
                   <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
@@ -398,14 +398,14 @@ export const DeviceRoomSetup: React.FC<DeviceRoomSetupProps> = ({
                     type={showSetupPin ? 'text' : 'password'}
                     inputMode="numeric"
                     pattern="[0-9]*"
-                    maxLength={4}
+                    maxLength={6}
                     autoComplete="off"
                     autoFocus
                     disabled={verifyingPin || !gasUrl}
                     value={setupPin}
                     onChange={(e) => handleSetupPinInputChange(e.target.value)}
-                    placeholder="••••"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950/90 py-3.5 pl-10 pr-11 text-center font-mono-tabular text-lg font-bold tracking-[0.45em] text-white placeholder:tracking-normal placeholder:text-slate-600 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25 disabled:opacity-50"
+                    placeholder="4~6자리 숫자 입력"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950/90 py-3.5 pl-10 pr-11 text-center font-mono-tabular text-lg font-bold tracking-[0.38em] text-white placeholder:font-sans placeholder:text-sm placeholder:font-normal placeholder:tracking-normal placeholder:text-slate-500 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25 disabled:opacity-50"
                   />
                   <button
                     type="button"
