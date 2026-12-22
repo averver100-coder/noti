@@ -5,7 +5,10 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
+  KeyRound,
   Loader2,
   Lock,
   Monitor,
@@ -48,6 +51,10 @@ interface BoardManagerTabProps {
     label: string;
   }) => Promise<void>;
   onUnlockAllPins?: () => Promise<void>;
+  classMasterPin?: string;
+  classMasterPinLoading?: boolean;
+  onRefreshClassMasterPin?: () => Promise<void>;
+  onUpdateClassMasterPin?: (newPin: string) => Promise<void>;
   onPreviewRoom: (roomCode: string) => void;
 }
 
@@ -81,6 +88,10 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
   onDeleteDevice,
   onUnlockRoomPin,
   onUnlockAllPins,
+  classMasterPin = '',
+  classMasterPinLoading = false,
+  onRefreshClassMasterPin,
+  onUpdateClassMasterPin,
   onPreviewRoom,
 }) => {
   const [search, setSearch] = useState('');
@@ -90,6 +101,10 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
   const [deletingDeviceId, setDeletingDeviceId] = useState<string | null>(null);
   const [unlockingKey, setUnlockingKey] = useState<string | null>(null);
   const [unlockingAll, setUnlockingAll] = useState(false);
+  const [showMasterPin, setShowMasterPin] = useState(false);
+  const [masterPinDraft, setMasterPinDraft] = useState('');
+  const [masterPinSaving, setMasterPinSaving] = useState(false);
+  const [masterPinError, setMasterPinError] = useState('');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [lockSnapshotMs, setLockSnapshotMs] = useState<number>(() => Date.now());
 
@@ -365,6 +380,28 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
     }
   };
 
+  const handleMasterPinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateClassMasterPin || masterPinSaving) return;
+    const cleanPin = masterPinDraft.trim();
+    if (!/^\d{4,6}$/.test(cleanPin)) {
+      setMasterPinError('마스터키는 4~6자리 숫자로 입력해 주세요.');
+      return;
+    }
+    setMasterPinSaving(true);
+    setMasterPinError('');
+    try {
+      await onUpdateClassMasterPin(cleanPin);
+      setMasterPinDraft('');
+    } catch (err) {
+      setMasterPinError(
+        err instanceof Error ? err.message : '마스터키 변경에 실패했습니다.',
+      );
+    } finally {
+      setMasterPinSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* 3단계 전원·화면 상태 요약 지표 스트립 */}
@@ -406,6 +443,125 @@ export const BoardManagerTab: React.FC<BoardManagerTabProps> = ({
           </p>
         </div>
       </div>
+
+      {/* SUPER 전용: 교실 세팅 마스터키 (/class 전용) 관리 카드 */}
+      {isSuperAdmin && onUpdateClassMasterPin && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            <div className="flex items-start gap-3.5 min-w-0">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-700 border border-amber-200/80">
+                <KeyRound className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-base font-bold text-slate-900">
+                    교실 세팅 마스터키 (/class 전용)
+                  </h2>
+                  <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                    최고관리자 전용
+                  </span>
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500 break-keep">
+                  교실 전자칠판(/class) 초기 세팅 시 개별 교직원 PIN 대신 사용할 수 있는 4~6자리 마스터키입니다. 구글 시트 &apos;설정&apos; 탭의 CLASS_MASTER_PIN 값과 실시간 연동됩니다.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3 shrink-0">
+              {/* 현재 마스터키 확인 (마스킹 + 눈 아이콘 토글) */}
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 min-w-[168px]">
+                <div className="min-w-0">
+                  <span className="block text-[10px] font-semibold text-slate-400">
+                    현재 마스터키
+                  </span>
+                  {classMasterPinLoading && !classMasterPin ? (
+                    <span className="mt-0.5 inline-flex items-center gap-1 text-xs text-slate-400">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      조회 중
+                    </span>
+                  ) : (
+                    <span className="block font-mono-tabular text-sm font-bold tracking-[0.28em] text-slate-900">
+                      {showMasterPin
+                        ? classMasterPin || '2026'
+                        : '•'.repeat(Math.max(4, (classMasterPin || '2026').length))}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowMasterPin((prev) => !prev)}
+                    aria-label={showMasterPin ? '마스터키 숨기기' : '마스터키 보기'}
+                    title={showMasterPin ? '숨기기' : '현재 마스터키 보기'}
+                    className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 transition-colors cursor-pointer"
+                  >
+                    {showMasterPin ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                  {onRefreshClassMasterPin && (
+                    <button
+                      type="button"
+                      disabled={classMasterPinLoading}
+                      onClick={() => void onRefreshClassMasterPin()}
+                      aria-label="시트에서 마스터키 다시 불러오기"
+                      title="시트 최신 값 불러오기"
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 disabled:opacity-40 transition-colors cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${classMasterPinLoading ? 'animate-spin' : ''}`}
+                      />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* 새 마스터키 입력 및 저장 */}
+              <form
+                onSubmit={(e) => void handleMasterPinSubmit(e)}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={6}
+                  autoComplete="off"
+                  value={masterPinDraft}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '').slice(0, 6);
+                    setMasterPinDraft(digits);
+                    if (masterPinError) setMasterPinError('');
+                  }}
+                  placeholder="새 키 (4~6자리)"
+                  aria-label="새 교실 세팅 마스터키 (4~6자리 숫자)"
+                  className="w-36 rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-center font-mono-tabular text-sm font-bold tracking-[0.2em] text-slate-900 placeholder:tracking-normal placeholder:font-sans placeholder:font-normal placeholder:text-xs placeholder:text-slate-400 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+                />
+                <button
+                  type="submit"
+                  disabled={masterPinSaving || !/^\d{4,6}$/.test(masterPinDraft)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#14325C] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#1d4680] disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {masterPinSaving ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5 text-amber-300" />
+                  )}
+                  저장
+                </button>
+              </form>
+            </div>
+          </div>
+
+          {masterPinError && (
+            <p className="mt-2.5 text-xs font-medium text-rose-600">
+              {masterPinError}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* SUPER 전용: 등록 기기(단말기) 목록 및 원격 학급 변경 섹션 */}
       {isSuperAdmin && onUpdateDeviceRoom && (

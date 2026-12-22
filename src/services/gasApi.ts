@@ -677,6 +677,36 @@ export async function unlockAllPins(gasUrl: string, authToken: string) {
   });
 }
 
+export async function fetchClassMasterPin(gasUrl: string, authToken: string) {
+  return postJsonGas<{
+    ok: boolean;
+    masterPin: string;
+    classMasterPin?: string;
+    version?: string;
+  }>(gasUrl, {
+    action: 'getClassMasterPin',
+    authToken,
+  });
+}
+
+export async function updateClassMasterPin(
+  gasUrl: string,
+  authToken: string,
+  masterPin: string,
+) {
+  return postJsonGas<{
+    ok: boolean;
+    masterPin: string;
+    classMasterPin?: string;
+    message?: string;
+    version: string;
+  }>(gasUrl, {
+    action: 'updateClassMasterPin',
+    authToken,
+    masterPin: masterPin.trim(),
+  });
+}
+
 export async function triggerGlobalReload(gasUrl: string, authToken: string) {
   return postJsonGas<{
     ok: boolean;

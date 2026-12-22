@@ -43,6 +43,7 @@ import {
   expireDayNotices,
   fetchAdminSync,
   fetchAuditLogs,
+  fetchClassMasterPin,
   fetchUsers,
   rejectPinReset,
   saveUser,
@@ -52,6 +53,7 @@ import {
   unlockAllPins,
   unlockRoomPin,
   updateAutoExpireSchedule,
+  updateClassMasterPin,
   updateDeviceRoom,
   updateSilentSettings,
   updateWidgetSettings,
@@ -142,6 +144,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [users, setUsers] = useState<AuthUser[]>([]);
   const [pinResetRequests, setPinResetRequests] = useState<PinResetRequest[]>([]);
   const [lockedPinCount, setLockedPinCount] = useState<number>(0);
+  const [classMasterPin, setClassMasterPin] = useState<string>('');
+  const [classMasterPinLoading, setClassMasterPinLoading] = useState<boolean>(false);
   const [busyPinResetId, setBusyPinResetId] = useState<string | null>(null);
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(() => {
     const cachedOrder = loadCachedWidgetOrder();
@@ -401,6 +405,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   }, [authToken, canManageUsers, handleAuthError, showToast]);
 
+  const loadClassMasterPin = useCallback(async () => {
+    const currentUrl = getStoredGasUrl();
+    if (!currentUrl || !isSuperAdmin) return;
+    setClassMasterPinLoading(true);
+    try {
+      const res = await fetchClassMasterPin(currentUrl, authToken);
+      const pin = String(res.masterPin ?? res.classMasterPin ?? '2026').trim();
+      setClassMasterPin(pin || '2026');
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      showToast(
+        'error',
+        err instanceof Error ? err.message : '교실 세팅 마스터키를 불러오지 못했습니다.',
+      );
+    } finally {
+      setClassMasterPinLoading(false);
+    }
+  }, [authToken, handleAuthError, isSuperAdmin, showToast]);
+
+  useEffect(() => {
+    if (activeTab === 'boards' && isSuperAdmin) {
+      void loadClassMasterPin();
+    }
+  }, [activeTab, isSuperAdmin, gasUrlVersion, loadClassMasterPin]);
+
   const { triggerManualSync } = useSmartPolling({
     enabled: Boolean(gasUrl),
     intervalMs: ADMIN_POLL_INTERVAL_MS,
@@ -650,6 +679,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } catch (err) {
       if (handleAuthError(err)) return;
       showToast('error', err instanceof Error ? err.message : '전체 PIN 잠금 해제에 실패했습니다.');
+    }
+  };
+
+  const handleUpdateClassMasterPin = async (newPin: string) => {
+    const currentUrl = getStoredGasUrl();
+    if (!currentUrl || !isSuperAdmin) return;
+    try {
+      const res = await updateClassMasterPin(currentUrl, authToken, newPin);
+      const saved = String(res.masterPin ?? res.classMasterPin ?? newPin).trim();
+      setClassMasterPin(saved);
+      showToast('success', '마스터키가 변경되었습니다. 다음 /class 인증부터 즉시 적용됩니다.');
+      void loadAdminData();
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      const message =
+        err instanceof Error ? err.message : '교실 세팅 마스터키 변경에 실패했습니다.';
+      showToast('error', message);
+      throw err;
     }
   };
 
@@ -1223,6 +1270,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               onDeleteDevice={handleDeleteDevice}
               onUnlockRoomPin={handleUnlockRoomPin}
               onUnlockAllPins={handleUnlockAllPins}
+              classMasterPin={classMasterPin}
+              classMasterPinLoading={classMasterPinLoading}
+              onRefreshClassMasterPin={loadClassMasterPin}
+              onUpdateClassMasterPin={handleUpdateClassMasterPin}
               onPreviewRoom={onPreviewRoom}
             />
           ) : activeTab === 'remote' && canManageRemoteControl ? (

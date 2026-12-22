@@ -998,6 +998,45 @@ function readClassMasterPin_(ss) {
 }
 
 /**
+ * 교실 초기 세팅(/class) 전용 마스터키 저장/업데이트 (앞자리 0 보존을 위해 텍스트 서식 '@' 적용)
+ * - 기존에 '설정' / '환경설정' / '시스템설정' 중 CLASS_MASTER_PIN 행이 있는 시트를 모두 동기화 업데이트하고,
+ *   어느 시트에도 없으면 기본 설정 시트(SHEET_SETTINGS)에 새 행을 추가합니다.
+ */
+function writeClassMasterPin_(ss, newPin) {
+  const cleanPin = String(newPin === null || newPin === undefined ? '' : newPin).trim();
+  const defaultSheet = ensureSystemSettingsSheet_(ss);
+  const desc = '교실 단말기(/class) 초기 세팅 전용 마스터키 (4~6자리 숫자)';
+  const candidateSheetNames = ['설정', '환경설정', SHEET_SETTINGS];
+  let updatedCount = 0;
+
+  for (let s = 0; s < candidateSheetNames.length; s++) {
+    const sheet = ss.getSheetByName(candidateSheetNames[s]);
+    if (!sheet) continue;
+    const lastRow = sheet.getLastRow();
+    if (lastRow < 2) continue;
+    const keyVals = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < keyVals.length; i++) {
+      const key = String(keyVals[i][0] === null || keyVals[i][0] === undefined ? '' : keyVals[i][0]).trim();
+      if (key === 'CLASS_MASTER_PIN') {
+        sheet.getRange(i + 2, 2).setNumberFormat('@').setValue(cleanPin);
+        updatedCount += 1;
+      }
+    }
+  }
+
+  if (updatedCount === 0) {
+    const targetSheet = ss.getSheetByName('설정') || defaultSheet;
+    const nextRow = Math.max(targetSheet.getLastRow() + 1, 2);
+    targetSheet.getRange(nextRow, 1, 1, 3)
+      .setNumberFormat('@')
+      .setValues([['CLASS_MASTER_PIN', cleanPin, desc]]);
+  }
+
+  SpreadsheetApp.flush();
+  return cleanPin;
+}
+
+/**
  * 선택 실행 유틸: 사용자목록 시트의 비-SUPER 계정에 남아 있는 구 임시 비밀번호(D열)를 일괄 비웁니다.
  * (실행하지 않아도 비-SUPER 계정은 PIN해시(H열)만으로 인증됩니다.)
  */
@@ -2624,6 +2663,21 @@ function doGet(e) {
         serverTime: nowIso,
         version: getVersion_(),
         auditLogs: readAuditLogs_(ss, limit)
+      });
+    }
+
+    if (action === 'getClassMasterPin') {
+      const auth = verifySession_(ss, authToken, ['SUPER']);
+      if (!auth.ok) {
+        return jsonOutput_({ ok: false, authRequired: true, error: auth.error });
+      }
+      const masterPin = readClassMasterPin_(ss) || '2026';
+      return jsonOutput_({
+        ok: true,
+        serverTime: nowIso,
+        masterPin: masterPin,
+        classMasterPin: masterPin,
+        version: getVersion_()
       });
     }
 
@@ -4333,6 +4387,57 @@ function doPost(e) {
         ok: true,
         message: '잠금이 해제되었습니다.',
         clearedCount: clearedCount,
+        version: version
+      });
+    }
+
+    // 7-1-3) 최고관리자 전용: 교실 초기 세팅(/class) 마스터키 조회 (getClassMasterPin)
+    if (action === 'getClassMasterPin') {
+      if (currentUser.role !== 'SUPER') {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 교실 세팅 마스터키를 조회할 수 있습니다.' });
+      }
+      const masterPin = readClassMasterPin_(ss) || '2026';
+      return jsonOutput_({
+        ok: true,
+        serverTime: nowIso,
+        masterPin: masterPin,
+        classMasterPin: masterPin,
+        version: getVersion_()
+      });
+    }
+
+    // 7-1-4) 최고관리자 전용: 교실 초기 세팅(/class) 마스터키 변경 (updateClassMasterPin)
+    if (action === 'updateClassMasterPin') {
+      if (currentUser.role !== 'SUPER') {
+        return jsonOutput_({ ok: false, error: '최고관리자(SUPER)만 교실 세팅 마스터키를 변경할 수 있습니다.' });
+      }
+      const rawNewPin = payload.masterPin !== undefined
+        ? payload.masterPin
+        : (payload.newPin !== undefined ? payload.newPin : payload.pin);
+      const cleanNewPin = String(rawNewPin === null || rawNewPin === undefined ? '' : rawNewPin).trim();
+      if (!/^\d{4,6}$/.test(cleanNewPin)) {
+        return jsonOutput_({
+          ok: false,
+          error: '교실 세팅 마스터키는 숫자 4~6자리로 입력해 주세요.'
+        });
+      }
+
+      const savedPin = writeClassMasterPin_(ss, cleanNewPin);
+      writeAuditLog_(
+        ss,
+        actor,
+        '설정변경',
+        'CLASS_MASTER_PIN',
+        '교실 세팅 마스터키 변경',
+        '/class',
+        '최고관리자가 교실 단말기(/class) 초기 세팅 마스터키를 변경함 (보안상 변경 값은 기록하지 않음)'
+      );
+      const version = bumpVersion_();
+      return jsonOutput_({
+        ok: true,
+        masterPin: savedPin,
+        classMasterPin: savedPin,
+        message: '마스터키가 변경되었습니다. 다음 /class 인증부터 즉시 적용됩니다.',
         version: version
       });
     }
