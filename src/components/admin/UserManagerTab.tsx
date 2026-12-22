@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Edit3,
@@ -149,6 +149,25 @@ export const UserManagerTab: React.FC<UserManagerTabProps> = ({
     setIsFormOpen(true);
   };
 
+  useEffect(() => {
+    if (!isFormOpen) return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        setIsFormOpen(false);
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isFormOpen, submitting]);
+
   const toggleBoardRoom = (roomCode: string) => {
     setSelectedRooms((prev) =>
       prev.includes(roomCode) ? prev.filter((r) => r !== roomCode) : [...prev, roomCode],
@@ -169,12 +188,12 @@ export const UserManagerTab: React.FC<UserManagerTabProps> = ({
       return;
     }
 
-    if (!isEditMode && role === 'SUPER' && !/^\d{4}$/.test(cleanPin)) {
-      setFormError('최고관리자 계정 등록 시 숫자 4자리 PIN 번호가 필요합니다.');
+    if (!isEditMode && role === 'SUPER' && !/^\d{4,6}$/.test(cleanPin)) {
+      setFormError('최고관리자 계정 등록 시 숫자 4~6자리 PIN 번호가 필요합니다.');
       return;
     }
-    if (cleanPin && !/^\d{4}$/.test(cleanPin)) {
-      setFormError('PIN 번호를 지정하거나 변경하려면 숫자 4자리로 입력해 주세요.');
+    if (cleanPin && !/^\d{4,6}$/.test(cleanPin)) {
+      setFormError('PIN 번호를 지정하거나 변경하려면 숫자 4~6자리로 입력해 주세요.');
       return;
     }
 
@@ -262,225 +281,244 @@ export const UserManagerTab: React.FC<UserManagerTabProps> = ({
         </div>
       </div>
 
-      {/* 추가 / 수정 폼 패널 */}
+      {/* 추가 / 수정 중앙 오버레이 모달 */}
       {isFormOpen && (
-        <form
-          onSubmit={(e) => void handleSubmit(e)}
-          className="rounded-2xl border border-sky-200 bg-white p-6 shadow-sm space-y-5"
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[1px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="user-form-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !submitting) {
+              setIsFormOpen(false);
+            }
+          }}
         >
-          <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
-                <UserPlus className="h-4 w-4" />
+          <form
+            onSubmit={(e) => void handleSubmit(e)}
+            className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl space-y-5"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+                  <UserPlus className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3
+                    id="user-form-modal-title"
+                    className="font-display text-base font-bold text-slate-900 truncate"
+                  >
+                    {isEditMode ? `교직원 계정 수정 (${userId})` : '새 교직원 계정 추가'}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Google Sheets <code className="font-mono">사용자목록</code> 시트에 즉시 반영됩니다.
+                  </p>
+                </div>
               </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setIsFormOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 cursor-pointer"
+                aria-label="모달 닫기"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <h3 className="font-display text-base font-bold text-slate-900">
-                  {isEditMode ? `교직원 계정 수정 (${userId})` : '새 교직원 계정 추가'}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Google Sheets <code className="font-mono">사용자목록</code> 시트에 즉시 반영됩니다.
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIsFormOpen(false)}
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
-              aria-label="폼 닫기"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div>
-              <label className="block text-xs font-bold text-slate-700">사용자 ID</label>
-              <input
-                type="text"
-                value={userId}
-                disabled={isEditMode}
-                onChange={(e) => setUserId(e.target.value)}
-                placeholder="예: teacher31"
-                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono-tabular text-xs text-slate-900 focus:border-sky-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700">이름</label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="예: 김민수"
-                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 focus:border-sky-600 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700">소속 / 직책</label>
-              <input
-                type="text"
-                value={department}
-                onChange={(e) => setDepartment(e.target.value)}
-                placeholder="예: 3학년 1반 담임 / 정보부장"
-                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 focus:border-sky-600 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700">
-                개인 PIN (4자리){' '}
-                <span className="font-normal text-slate-400">
-                  {isEditMode
-                    ? '(변경 시에만 입력)'
-                    : role === 'SUPER'
-                      ? '(필수)'
-                      : '(비워두면 최초 로그인 시 본인 등록)'}
-                </span>
-              </label>
-              <div className="relative mt-1.5">
-                <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <label className="block text-xs font-bold text-slate-700">사용자 ID</label>
                 <input
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={4}
-                  value={pin}
-                  onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-                  placeholder={
-                    isEditMode
-                      ? '변경 안 함'
-                      : role === 'SUPER'
-                        ? '숫자 4자리'
-                        : '미입력 시 본인 등록'
-                  }
-                  className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 font-mono-tabular text-xs text-slate-900 focus:border-sky-600 focus:outline-none"
+                  type="text"
+                  value={userId}
+                  disabled={isEditMode}
+                  onChange={(e) => setUserId(e.target.value)}
+                  placeholder="예: teacher31"
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono-tabular text-xs text-slate-900 focus:border-sky-600 focus:outline-none disabled:bg-slate-100 disabled:text-slate-500"
                 />
               </div>
-            </div>
-          </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <div className="lg:col-span-6 space-y-2">
-              <label className="block text-xs font-bold text-slate-700">권한 등급</label>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {(['SUPER', 'ADMIN', 'TEACHER'] as UserRole[]).map((r) => {
-                  const selected = role === r;
-                  return (
-                    <button
-                      key={r}
-                      type="button"
-                      onClick={() => setRole(r)}
-                      className={`rounded-xl border p-3 text-left transition-colors cursor-pointer ${
-                        selected
-                          ? 'border-slate-900 bg-slate-900 text-white'
-                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold">{ROLE_LABELS[r].label}</span>
-                        <span className="font-mono-tabular text-[10px] opacity-75">{r}</span>
-                      </div>
-                      <p
-                        className={`mt-1 text-[11px] leading-snug ${
-                          selected ? 'text-slate-300' : 'text-slate-500'
-                        }`}
-                      >
-                        {ROLE_LABELS[r].shortDesc}
-                      </p>
-                    </button>
-                  );
-                })}
+              <div>
+                <label className="block text-xs font-bold text-slate-700">이름</label>
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="예: 김민수"
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 focus:border-sky-600 focus:outline-none"
+                />
               </div>
-            </div>
 
-            <div className="lg:col-span-6 space-y-2">
-              <div className="flex items-center justify-between">
+              <div>
+                <label className="block text-xs font-bold text-slate-700">소속 / 직책</label>
+                <input
+                  type="text"
+                  value={department}
+                  onChange={(e) => setDepartment(e.target.value)}
+                  placeholder="예: 3학년 1반 담임 / 정보부장"
+                  className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 focus:border-sky-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
                 <label className="block text-xs font-bold text-slate-700">
-                  담당호실 지정 {role === 'TEACHER' ? '(필수)' : '(미지정 시 전체 ALL)'}
+                  개인 PIN (4~6자리){' '}
+                  <span className="font-normal text-slate-400">
+                    {isEditMode
+                      ? '(변경 시에만 입력)'
+                      : role === 'SUPER'
+                        ? '(필수)'
+                        : '(비워두면 최초 로그인 시 본인 등록)'}
+                  </span>
                 </label>
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                <div className="relative mt-1.5">
+                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                   <input
-                    type="checkbox"
-                    checked={active}
-                    onChange={(e) => setActive(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                    type="password"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={6}
+                    autoComplete="new-password"
+                    value={pin}
+                    onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder={
+                      isEditMode
+                        ? '변경 안 함 (비워두면 기존 유지)'
+                        : role === 'SUPER'
+                          ? '숫자 4~6자리'
+                          : '미입력 시 본인 등록'
+                    }
+                    className="w-full rounded-xl border border-slate-300 bg-white pl-8 pr-3 py-2 font-mono-tabular text-xs text-slate-900 focus:border-sky-600 focus:outline-none"
                   />
-                  계정 활성화
-                </label>
+                </div>
               </div>
+            </div>
 
-              {sortedBoards.length > 0 && (
-                <div className="grid max-h-36 grid-cols-2 sm:grid-cols-3 gap-1.5 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-                  {sortedBoards.map((board) => {
-                    const checked = selectedRooms.includes(board.roomCode);
-                    const showBadge =
-                      isCleanGradeClassCode(board.roomCode) &&
-                      board.roomName.trim() !== board.roomCode.trim();
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-6 space-y-2">
+                <label className="block text-xs font-bold text-slate-700">권한 등급</label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(['SUPER', 'ADMIN', 'TEACHER'] as UserRole[]).map((r) => {
+                    const selected = role === r;
                     return (
                       <button
-                        key={board.roomCode}
+                        key={r}
                         type="button"
-                        onClick={() => toggleBoardRoom(board.roomCode)}
-                        className={`flex items-center justify-between gap-1 rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-semibold transition-colors cursor-pointer ${
-                          checked
-                            ? 'border-sky-500 bg-sky-50 text-sky-900'
-                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                        onClick={() => setRole(r)}
+                        className={`rounded-xl border p-3 text-left transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
                         }`}
                       >
-                        <span className="truncate">{board.roomName}</span>
-                        {showBadge && (
-                          <span className="font-mono-tabular text-[10px] text-slate-500 shrink-0">
-                            {board.roomCode}
-                          </span>
-                        )}
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold">{ROLE_LABELS[r].label}</span>
+                          <span className="font-mono-tabular text-[10px] opacity-75">{r}</span>
+                        </div>
+                        <p
+                          className={`mt-1 text-[11px] leading-snug ${
+                            selected ? 'text-slate-300' : 'text-slate-500'
+                          }`}
+                        >
+                          {ROLE_LABELS[r].shortDesc}
+                        </p>
                       </button>
                     );
                   })}
                 </div>
-              )}
+              </div>
 
-              <input
-                type="text"
-                value={manualRooms}
-                onChange={(e) => setManualRooms(e.target.value)}
-                placeholder={
-                  role === 'TEACHER'
-                    ? '학년반 직접 입력 (쉼표 구분, 예: 3-1, 3-2)'
-                    : '전체 허용 시 ALL 또는 학년반 쉼표 입력'
-                }
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono-tabular text-xs text-slate-900 focus:border-sky-600 focus:outline-none"
-              />
+              <div className="lg:col-span-6 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-bold text-slate-700">
+                    담당호실 지정 {role === 'TEACHER' ? '(필수)' : '(미지정 시 전체 ALL)'}
+                  </label>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={active}
+                      onChange={(e) => setActive(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                    />
+                    계정 활성화
+                  </label>
+                </div>
+
+                {sortedBoards.length > 0 && (
+                  <div className="grid max-h-36 grid-cols-2 sm:grid-cols-3 gap-1.5 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                    {sortedBoards.map((board) => {
+                      const checked = selectedRooms.includes(board.roomCode);
+                      const showBadge =
+                        isCleanGradeClassCode(board.roomCode) &&
+                        board.roomName.trim() !== board.roomCode.trim();
+                      return (
+                        <button
+                          key={board.roomCode}
+                          type="button"
+                          onClick={() => toggleBoardRoom(board.roomCode)}
+                          className={`flex items-center justify-between gap-1 rounded-lg border px-2.5 py-1.5 text-left text-[11px] font-semibold transition-colors cursor-pointer ${
+                            checked
+                              ? 'border-sky-500 bg-sky-50 text-sky-900'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <span className="truncate">{board.roomName}</span>
+                          {showBadge && (
+                            <span className="font-mono-tabular text-[10px] text-slate-500 shrink-0">
+                              {board.roomCode}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <input
+                  type="text"
+                  value={manualRooms}
+                  onChange={(e) => setManualRooms(e.target.value)}
+                  placeholder={
+                    role === 'TEACHER'
+                      ? '학년반 직접 입력 (쉼표 구분, 예: 3-1, 3-2)'
+                      : '전체 허용 시 ALL 또는 학년반 쉼표 입력'
+                  }
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-mono-tabular text-xs text-slate-900 focus:border-sky-600 focus:outline-none"
+                />
+              </div>
             </div>
-          </div>
 
-          {formError && (
-            <p className="text-xs font-semibold text-rose-600" role="alert">
-              {formError}
-            </p>
-          )}
+            {formError && (
+              <p className="text-xs font-semibold text-rose-600" role="alert">
+                {formError}
+              </p>
+            )}
 
-          <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
-            <button
-              type="button"
-              onClick={() => setIsFormOpen(false)}
-              className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              취소
-            </button>
-            <button
-              type="submit"
-              disabled={submitting}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-5 py-2 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-50 cursor-pointer"
-            >
-              {submitting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Check className="h-3.5 w-3.5" />
-              )}
-              {isEditMode ? '변경 사항 저장' : '교직원 계정 등록'}
-            </button>
-          </div>
-        </form>
+            <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setIsFormOpen(false)}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                취소
+              </button>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-5 py-2 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-50 cursor-pointer"
+              >
+                {submitting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Check className="h-3.5 w-3.5" />
+                )}
+                {isEditMode ? '변경 사항 저장' : '교직원 계정 등록'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* 교직원 계정 테이블 */}
