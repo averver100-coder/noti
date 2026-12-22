@@ -933,14 +933,33 @@ function userHasRegisteredCredential_(u) {
 }
 
 function verifyUserPinCredential_(u, inputPin) {
-  const cleanInput = normalizeText_(inputPin);
+  const cleanInput = String(inputPin === null || inputPin === undefined ? '' : inputPin).trim();
   if (!u || !cleanInput) return false;
   if (u.role === 'SUPER') {
     if (u.pinHash) return verifyPinHash_(cleanInput, u.pinHash);
-    return Boolean(u.pin && timingSafeEqual_(u.pin, cleanInput));
+    const storedSuperPin = String(u.pin === null || u.pin === undefined ? '' : u.pin).trim();
+    return Boolean(storedSuperPin && timingSafeEqual_(storedSuperPin, cleanInput));
   }
   if (!u.pinHash) return false;
   return verifyPinHash_(cleanInput, u.pinHash);
+}
+
+/**
+ * 교실 초기 세팅(/class) 전용 PIN 검증
+ * - H열(PIN해시)이 있으면 해시로만 검증
+ * - H열(PIN해시)이 비어 있으면 D열(PIN번호) 평문을 String().trim()으로 안전 비교 허용
+ * - 활성(G열 TRUE) 상태의 SUPER / ADMIN / TEACHER 모두 통과
+ */
+function verifyClassSetupPinCredential_(u, inputPin) {
+  const cleanInput = String(inputPin === null || inputPin === undefined ? '' : inputPin).trim();
+  if (!u || !u.active || !cleanInput) return false;
+  if (u.role !== 'SUPER' && u.role !== 'ADMIN' && u.role !== 'TEACHER') return false;
+  const storedHash = String(u.pinHash === null || u.pinHash === undefined ? '' : u.pinHash).trim();
+  if (storedHash) {
+    return verifyPinHash_(cleanInput, storedHash);
+  }
+  const storedPin = String(u.pin === null || u.pin === undefined ? '' : u.pin).trim();
+  return Boolean(storedPin && timingSafeEqual_(storedPin, cleanInput));
 }
 
 /**
@@ -969,27 +988,40 @@ function clearLegacyStaffPins() {
 function readUsers_(ss) {
   const sheet = ensureUsersPinHashColumn_(ss);
   if (!sheet) return [];
+  SpreadsheetApp.flush();
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return [];
 
-  const values = sheet.getRange(2, 1, lastRow - 1, 8).getValues();
+  const range = sheet.getRange(2, 1, lastRow - 1, 8);
+  const values = range.getValues();
+  const displayValues = range.getDisplayValues();
   const users = [];
   for (let i = 0; i < values.length; i++) {
-    const userId = normalizeText_(values[i][0]);
-    const name = normalizeText_(values[i][1]);
+    const userId = String(values[i][0] === null || values[i][0] === undefined ? '' : values[i][0]).trim();
+    const name = String(values[i][1] === null || values[i][1] === undefined ? '' : values[i][1]).trim();
     if (!userId && !name) continue;
-    const rawAssigned = normalizeText_(values[i][5]);
+    const rawAssigned = String(displayValues[i][5] || values[i][5] || '').trim();
+    // 숫자/문자열 서식 혼합 및 앞자리 0 유지를 위해 표시 문자열을 우선 사용하고 trim 처리
+    const rawPin = displayValues[i][3] !== undefined && displayValues[i][3] !== ''
+      ? String(displayValues[i][3]).trim()
+      : String(values[i][3] === null || values[i][3] === undefined ? '' : values[i][3]).trim();
+    const rawPinHash = String(values[i][7] === null || values[i][7] === undefined ? '' : values[i][7]).trim();
+    const rawActive = values[i][6];
+    const isActive =
+      rawActive === '' || rawActive === null || rawActive === undefined
+        ? true
+        : toBool_(rawActive);
     users.push({
       rowIndex: i + 2,
       userId: userId || name,
       name: name || userId,
       department: normalizeText_(values[i][2]),
-      pin: normalizeText_(values[i][3]),
+      pin: rawPin,
       role: normalizeRole_(values[i][4]),
       assignedRoomsRaw: rawAssigned,
       assignedRooms: parseRoomList_(rawAssigned),
-      active: values[i][6] === '' ? true : toBool_(values[i][6]),
-      pinHash: normalizeText_(values[i][7])
+      active: isActive,
+      pinHash: rawPinHash
     });
   }
   return users;
@@ -3049,7 +3081,7 @@ function doPost(e) {
 
     // 0-0-1) /class 교실 전자칠판·교탁 PC 초기 세팅 시 교직원 4자리 PIN 검증 (반/기기별 독립 잠금)
     if (action === 'verifyClassSetupPin') {
-      const pin = normalizeText_(payload.pin);
+      const pin = String(payload.pin === null || payload.pin === undefined ? '' : payload.pin).trim();
       const deviceId = sanitizeDeviceId_(payload.deviceId);
       const roomId = normalizeText_(payload.roomId || payload.roomCode);
       const nowMs = now.getTime();
@@ -3084,7 +3116,7 @@ function doPost(e) {
         const u = users[i];
         if (!u.active) continue;
         if (u.role !== 'TEACHER' && u.role !== 'ADMIN' && u.role !== 'SUPER') continue;
-        if (!verifyUserPinCredential_(u, pin)) continue;
+        if (!verifyClassSetupPinCredential_(u, pin)) continue;
         matched = u;
         break;
       }
